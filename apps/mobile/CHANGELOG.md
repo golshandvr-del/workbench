@@ -1,5 +1,19 @@
 # AI Workbench Mobile — Changelog
 
+## [4.5.0] - 2026-12-05
+
+### Root-Cause Fixes — Syntax Scanner, Silent Circuit Breaker, Missing-Deliverable Nudge & Clear Role Lanes
+- **Fixed false-positive `unclosed '{'` in `check-syntax` (`ExecutionBackend.kt`):** Replaced naive character loop in `checkDelimiterBalance` with a proper scanner that skips `//` and `#` line comments, nested `/* ... */` block comments, and triple-quoted raw strings so apostrophes in comments (e.g. `// Don't divide by zero`) never break brace matching.
+- **Fixed silent circuit-breaker stall (`ProjectManagerEngine.kt`, `ProjectWorkspaceActivity.kt`):** `runAutonomousCycle()` now resets `consecutiveFailures` on manual start; added `retryFailedTasks()` and a prominent **NEEDS ATTENTION** error summary banner with **Retry Failed & Continue Building** so failures are never silent.
+- **Prevented empty-delivery failures (`WorkerRuntime.kt`):** Increased `maxToolTurns` to 12 and added an automatic in-attempt nudge when a worker stops before writing required deliverable files.
+- **Clearer Mission Map explanation:** Clarified that lanes represent AI roles (Developer, QA, etc.) that automatically share your configured 1 API/model, and deduplicated repeated Gate/Error text on task cards.
+
+## [4.4.1] - 2026-12-05
+
+### Root-Cause Fix — Worker Read Scope vs Write Scope (`PermissionEngine.kt`, `QualityGate.kt`, `ExecutionBackend.kt`)
+- **Fixed `Permission denied for read_file: Path 'PROJECT_SPEC.md' is outside allowed scope`:** Separated read-only workspace access from narrow task write scopes. Workers can now freely read `PROJECT_SPEC.md`, `ARCHITECTURE.md`, and cross-module source files anywhere inside the authorized project workspace (with full path-traversal protection still enforced), while `write_file`, `apply_patch`, and `delete_file` strictly enforce `allowedPaths` + `requiredFiles`.
+- **Fixed `list_files` with `.` / `./`:** Normalized root dot paths in `PermissionEngine` and `AndroidLocalExecutionBackend`.
+
 ## [4.4.0] - 2026-12-05
 
 ### Animated Loading Indicators & Power Developer Tools

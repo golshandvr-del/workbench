@@ -296,9 +296,20 @@ class ProjectWorkspaceActivity : Activity() {
                     })
                 }
                 openTasks > 0 -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · READY TO BUILD ($openTasks OPEN)", "active"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "$openTasks task(s) are queued and ready. Tap below to run your autonomous workers.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Autonomous Workers", primary = true) { startAutonomousRun() })
+                    val errored = st.tasks.filter { it.lastError.isNotBlank() && !it.status.isTerminal() }
+                    if (errored.isNotEmpty()) {
+                        addView(Ui5.badge(this@ProjectWorkspaceActivity, "NEEDS ATTENTION · ${errored.size} TASK ERROR(S)", "err"))
+                        val summary = errored.take(2).joinToString("\n") { "${it.id}: ${it.lastError.take(140)}" }
+                        addView(Ui5.body(this@ProjectWorkspaceActivity, summary, color = "text"))
+                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Retry Failed & Continue Building", primary = true) {
+                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).retryFailedTasks()
+                            startAutonomousRun()
+                        })
+                    } else {
+                        addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · READY TO BUILD ($openTasks OPEN)", "active"))
+                        addView(Ui5.body(this@ProjectWorkspaceActivity, "$openTasks task(s) are queued and ready. Tap below to run your autonomous workers.", color = "text"))
+                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Autonomous Workers", primary = true) { startAutonomousRun() })
+                    }
                 }
                 else -> {
                     val fileCount = AutonomyRuntimeHolder.localBackend().listFiles(AutonomyRuntimeHolder.projectStore(this@ProjectWorkspaceActivity, projectId).filesDir).size
@@ -485,7 +496,7 @@ class ProjectWorkspaceActivity : Activity() {
         if (st.tasks.isNotEmpty()) {
             content.addView(Ui5.card(this).apply {
                 addView(Ui5.caps(this@ProjectWorkspaceActivity, "Live Mission Map"))
-                val mapInfo = Ui5.body(this@ProjectWorkspaceActivity, "Pinch to zoom, drag to pan, tap a task circle for details.")
+                val mapInfo = Ui5.body(this@ProjectWorkspaceActivity, "Each lane is an AI role (e.g. Developer, QA) — all roles share your configured model unless you assign separate ones. Pinch to zoom, tap a circle for details.")
                 addView(MissionMapView(this@ProjectWorkspaceActivity).apply {
                     model = AutonomyMissionBridge.buildMissionModel(st, cfg)
                     onTap = { nd ->
@@ -521,7 +532,7 @@ class ProjectWorkspaceActivity : Activity() {
                     "Worker: ${agent?.name ?: t.ownerAgentId} · Model: ${resolvedProfile?.displayName ?: "Unassigned"}\n" +
                         "Files: ${t.changedFiles.size} · Attempts: ${t.attemptCount}" +
                         (if (t.validationSummary.isNotBlank()) "\nGate: ${t.validationSummary}" else "") +
-                        (if (t.lastError.isNotBlank()) "\nError: ${t.lastError}" else ""),
+                        (if (t.lastError.isNotBlank() && t.lastError != t.validationSummary) "\nError: ${t.lastError}" else ""),
                     role = "mono",
                 ))
                 if (t.changedFiles.isNotEmpty()) {

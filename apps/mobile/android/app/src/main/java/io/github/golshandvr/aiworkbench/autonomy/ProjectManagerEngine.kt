@@ -305,6 +305,8 @@ class ProjectManagerEngine(
         val waitingApprovals = ArrayList<ApprovalRequest>()
         val allMergedFiles = ArrayList<String>()
 
+        // Always clear any prior circuit-breaker latch when the user initiates a new run
+        projectStore.update { it.copy(consecutiveFailures = 0) }
         val cfg = configStore.load()
         val agentMap = cfg.agentTemplates.associateBy { it.id }
 
@@ -604,7 +606,18 @@ class ProjectManagerEngine(
 
     /** Manual control actions from the AI Team monitoring screen. */
     fun pauseTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.PAUSED, revision = it.revision + 1) }
-    fun resumeTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.QUEUED, revision = it.revision + 1) }
+    fun resumeTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", revision = it.revision + 1) }
+
+    fun retryFailedTasks(): ProjectAutonomousState = projectStore.update { st ->
+        st.copy(
+            consecutiveFailures = 0,
+            tasks = st.tasks.map { t ->
+                if (t.status == WorkerTaskStatus.FAILED || t.status == WorkerTaskStatus.PAUSED || (t.status == WorkerTaskStatus.QUEUED && t.lastError.isNotBlank())) {
+                    t.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", failureCategory = "", revision = t.revision + 1, updatedAt = State.nowUtc())
+                } else t
+            },
+        )
+    }
     fun cancelTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.CANCELLED, revision = it.revision + 1) }
     fun reassignTask(taskId: String, newAgentId: String) = updateTask(taskId) {
         it.copy(ownerAgentId = newAgentId, status = WorkerTaskStatus.QUEUED, revision = it.revision + 1)

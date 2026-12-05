@@ -156,6 +156,11 @@ class AutonomyPlatformTest {
 
         // Path traversal blocked
         assertTrue(engine.evaluateToolCall(agent, task, "write_file", targetPath = "../secret.txt") is PermissionDecision.Deny)
+        // Read-only tools can read any safe workspace file (e.g. PROJECT_SPEC.md) even under narrow write scope
+        assertTrue(engine.evaluateToolCall(agent, task, "read_file", targetPath = "PROJECT_SPEC.md") is PermissionDecision.Allow)
+        assertTrue(engine.evaluateToolCall(agent, task, "list_files", targetPath = ".") is PermissionDecision.Allow)
+        // Path traversal on read_file is still strictly blocked
+        assertTrue(engine.evaluateToolCall(agent, task, "read_file", targetPath = "../secret.txt") is PermissionDecision.Deny)
         // Outside allowedPaths blocked
         assertTrue(engine.evaluateToolCall(agent, task, "write_file", targetPath = "README.md") is PermissionDecision.Deny)
         // Inside allowedPaths allowed in supervised mode
@@ -178,6 +183,21 @@ class AutonomyPlatformTest {
         assertEquals(listOf("config.json", "src/Main.kt"), backend.listFiles(root))
         assertTrue(backend.runCommand(root, "check-syntax").ok)
         assertTrue(backend.runCommand(root, "validate-json").ok)
+
+        // Comments with apostrophes, block comments with braces, and raw strings must NOT trigger false syntax errors
+        backend.writeFile(
+            root,
+            "src/CalculatorEngine.kt",
+            "// Don't divide by zero! { example brace in comment }\n" +
+                "/* Multi-line comment with 'apostrophe' and { unclosed brace */\n" +
+                "class CalculatorEngine {\n" +
+                "    fun divide(a: Double, b: Double): Double {\n" +
+                "        if (b == 0.0) throw IllegalArgumentException(\"Can't divide by zero\")\n" +
+                "        return a / b\n" +
+                "    }\n" +
+                "}\n",
+        )
+        assertTrue("Valid Kotlin with comments/apostrophes must pass check-syntax", backend.runCommand(root, "check-syntax").ok)
 
         // Broken syntax is caught
         backend.writeFile(root, "src/Broken.kt", "fun broken() { val x = (1 + 2 }\n")

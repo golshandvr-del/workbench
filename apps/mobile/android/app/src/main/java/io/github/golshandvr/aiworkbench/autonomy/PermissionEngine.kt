@@ -4,11 +4,13 @@ import io.github.golshandvr.aiworkbench.core.Diagnose
 import io.github.golshandvr.aiworkbench.core.Files
 
 /**
- * Deterministic permission & boundary engine (ADR-010).
+ * Deterministic permission & boundary engine (ADR-010, root-cause fix v4.4.1).
  *
  * AI output and imported skills are untrusted input and can never bypass these checks.
- * Every tool call, file write/delete, command execution, Git operation, and budget
- * threshold is evaluated here before execution.
+ * - Workspace boundary & path-traversal checks apply to ALL path-bearing tools (read & write).
+ * - Narrow task write-scope (`allowedPaths`) applies ONLY to mutating tools (`write_file`,
+ *   `apply_patch`, `delete_file`), so workers can freely read `PROJECT_SPEC.md`, specs,
+ *   and cross-module interfaces anywhere inside the authorized project workspace.
  */
 sealed class PermissionDecision {
     data object Allow : PermissionDecision()
@@ -24,6 +26,8 @@ class PermissionEngine(
         "rm -rf /", "mkfs", "dd if=", ":(){", "shutdown", "reboot", "su ", "sudo ",
         "chmod 777 /", "curl ", "wget ", "nc ", "netcat", "python -c", "eval ",
     )
+
+    private val mutatingFileTools = setOf("write_file", "apply_patch", "delete_file")
 
     fun evaluateToolCall(
         agent: AgentTemplate,
@@ -44,15 +48,19 @@ class PermissionEngine(
             return PermissionDecision.Deny("Tool '$toolName' is not permitted for agent '${agent.name}' on task '${task.id}'")
         }
 
-        // 3. Path traversal & scope check for any path-bearing tool
-        if (targetPath != null && targetPath.isNotBlank()) {
-            val safe = Files.safePath(targetPath)
+        // 3. Path traversal & workspace boundary check (all path tools) + write-scope check (mutating tools only)
+        val rawPath = targetPath?.trim()
+        val isRootDot = toolName == "list_files" && (rawPath == "." || rawPath == "./")
+        if (rawPath != null && rawPath.isNotEmpty() && !isRootDot) {
+            val safe = Files.safePath(rawPath)
             if (safe.isEmpty()) {
-                return PermissionDecision.Deny("Blocked unsafe or outside-workspace path: '$targetPath'")
+                return PermissionDecision.Deny("Blocked unsafe or outside-workspace path: '$rawPath'")
             }
-            val effectiveAllowed = intersectPaths(agent.allowedPaths, task.allowedPaths)
-            if (!Diagnose.inScope(safe, effectiveAllowed)) {
-                return PermissionDecision.Deny("Path '$safe' is outside allowed scope (${effectiveAllowed.joinToString(", ")})")
+            if (toolName in mutatingFileTools) {
+                val effectiveAllowed = intersectPaths(agent.allowedPaths, (task.allowedPaths + task.requiredFiles).distinct())
+                if (!Diagnose.inScope(safe, effectiveAllowed)) {
+                    return PermissionDecision.Deny("Path '$safe' is outside allowed write scope (${effectiveAllowed.joinToString(", ")})")
+                }
             }
         }
 
@@ -65,12 +73,12 @@ class PermissionEngine(
                 if (changedFileCount >= policy.largeChangeFileThreshold) {
                     gate(PermissionAction.LARGE_CHANGE, "Change touches $changedFileCount+ files (threshold ${policy.largeChangeFileThreshold})")
                 } else {
-                    gate(PermissionAction.FILE_WRITE_IN_WORKSPACE, "Write file '${targetPath.orEmpty()}' in workspace")
+                    gate(PermissionAction.FILE_WRITE_IN_WORKSPACE, "Write file '${rawPath.orEmpty()}' in workspace")
                 }
             }
 
             "delete_file" ->
-                gate(PermissionAction.FILE_DELETE, "Delete file '${targetPath.orEmpty()}' from workspace")
+                gate(PermissionAction.FILE_DELETE, "Delete file '${rawPath.orEmpty()}' from workspace")
 
             "run_validation", "run_command" -> {
                 val cmd = command.orEmpty().trim()
@@ -78,7 +86,7 @@ class PermissionEngine(
                 if (dangerousShellTokens.any { lower.contains(it) }) {
                     return PermissionDecision.Deny("Blocked disallowed command pattern: '$cmd'")
                 }
-                if (lower.startsWith("npm install") || lower.startsWith("pip install") || lower.startsWith("gradle ") && lower.contains("install")) {
+                if (lower.startsWith("npm install") || lower.startsWith("pip install") || (lower.startsWith("gradle ") && lower.contains("install"))) {
                     return gate(PermissionAction.DEPENDENCY_INSTALL, "Install dependencies via '$cmd'")
                 }
                 gate(PermissionAction.SHELL_EXEC, "Execute validation/command '$cmd'")

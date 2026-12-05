@@ -108,7 +108,7 @@ class AndroidLocalExecutionBackend(
     }
 
     override fun listFiles(workspaceRoot: File, subPath: String): List<String> {
-        val base = if (subPath.isBlank()) workspaceRoot else resolveSafe(workspaceRoot, subPath)
+        val base = if (subPath.isBlank() || subPath.trim() == "." || subPath.trim() == "./") workspaceRoot else resolveSafe(workspaceRoot, subPath)
         if (!base.exists()) return emptyList()
         val root = workspaceRoot.canonicalFile
         return base.walkTopDown()
@@ -281,7 +281,7 @@ class AndroidLocalExecutionBackend(
                     if (balanceErr != null) errors.add("$rel: $balanceErr")
                 }
                 "py" -> {
-                    val balanceErr = checkDelimiterBalance(text, checkBraces = false)
+                    val balanceErr = checkDelimiterBalance(text, checkBraces = false, hashComments = true)
                     if (balanceErr != null) errors.add("$rel: $balanceErr")
                 }
             }
@@ -398,17 +398,74 @@ class AndroidLocalExecutionBackend(
         }
     }
 
-    private fun checkDelimiterBalance(text: String, checkBraces: Boolean = true): String? {
+    private fun checkDelimiterBalance(text: String, checkBraces: Boolean = true, hashComments: Boolean = false): String? {
         val stack = ArrayDeque<Char>()
-        var inSingle = false
+        val n = text.length
+        var i = 0
+        var blockCommentDepth = 0
+        var inTripleDouble = false
+        var inTripleSingle = false
         var inDouble = false
-        var escaped = false
-        for (ch in text) {
-            if (escaped) { escaped = false; continue }
-            if (ch == '\\' && (inSingle || inDouble)) { escaped = true; continue }
-            if (ch == '"' && !inSingle) { inDouble = !inDouble; continue }
-            if (ch == '\'' && !inDouble) { inSingle = !inSingle; continue }
-            if (inSingle || inDouble) continue
+        var inSingle = false
+
+        while (i < n) {
+            val ch = text[i]
+            val next = if (i + 1 < n) text[i + 1] else '\u0000'
+            val next2 = if (i + 2 < n) text[i + 2] else '\u0000'
+
+            // Block comments (supports Kotlin nested block comments)
+            if (blockCommentDepth > 0) {
+                if (ch == '/' && next == '*') { blockCommentDepth++; i += 2; continue }
+                if (ch == '*' && next == '/') { blockCommentDepth--; i += 2; continue }
+                i++; continue
+            }
+
+            // Triple-quoted raw strings
+            if (inTripleDouble) {
+                if (ch == '"' && next == '"' && next2 == '"') { inTripleDouble = false; i += 3; continue }
+                i++; continue
+            }
+            if (inTripleSingle) {
+                if (ch == '\'' && next == '\'' && next2 == '\'') { inTripleSingle = false; i += 3; continue }
+                i++; continue
+            }
+
+            // Double-quoted string
+            if (inDouble) {
+                if (ch == '\\' && i + 1 < n) { i += 2; continue }
+                if (ch == '"') { inDouble = false }
+                i++; continue
+            }
+
+            // Single-quoted string/char
+            if (inSingle) {
+                if (ch == '\\' && i + 1 < n) { i += 2; continue }
+                if (ch == '\'' || ch == '\n') { inSingle = false }
+                i++; continue
+            }
+
+            // Start of comments
+            if (!hashComments && ch == '/' && next == '/') {
+                while (i < n && text[i] != '\n') i++
+                continue
+            }
+            if (!hashComments && ch == '/' && next == '*') {
+                blockCommentDepth = 1
+                i += 2
+                continue
+            }
+            if (hashComments && ch == '#') {
+                while (i < n && text[i] != '\n') i++
+                continue
+            }
+
+            // Start of strings / char literals
+            if (ch == '"' && next == '"' && next2 == '"') { inTripleDouble = true; i += 3; continue }
+            if (hashComments && ch == '\'' && next == '\'' && next2 == '\'') { inTripleSingle = true; i += 3; continue }
+            if (ch == '"') { inDouble = true; i++; continue }
+            if (ch == '\'') { inSingle = true; i++; continue }
+
+            // Delimiters in real code
             when (ch) {
                 '(', '[' -> stack.addLast(ch)
                 '{' -> if (checkBraces) stack.addLast(ch)
@@ -416,6 +473,7 @@ class AndroidLocalExecutionBackend(
                 ']' -> if (stack.removeLastOrNull() != '[') return "unbalanced ']'"
                 '}' -> if (checkBraces && stack.removeLastOrNull() != '{') return "unbalanced '}'"
             }
+            i++
         }
         return if (stack.isNotEmpty()) "unclosed '${stack.last()}'" else null
     }

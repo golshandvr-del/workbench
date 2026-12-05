@@ -54,7 +54,7 @@ object QualityGate {
 
         // 2. Scope compliance for all changed files
         for (rel in changedFiles) {
-            if (!Diagnose.inScope(rel, task.allowedPaths)) {
+            if (!Diagnose.inScope(rel, (task.allowedPaths + task.requiredFiles).distinct())) {
                 issues.add("Out-of-scope file modified: '$rel' (allowed: ${task.allowedPaths.joinToString(", ")})")
                 if (category == FailureCategory.NONE) category = FailureCategory.SCOPE_VIOLATION
             }

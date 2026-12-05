@@ -38,7 +38,7 @@ class WorkerRuntime(
     private val gateway: LlmGateway,
     private val backend: ExecutionBackend,
     private val gitManager: LocalGitManager,
-    private val maxToolTurns: Int = 8,
+    private val maxToolTurns: Int = 12,
 ) {
     fun buildTaskBrief(
         state: ProjectAutonomousState,
@@ -168,8 +168,13 @@ class WorkerRuntime(
                 }
 
                 if (resp.toolCalls.isEmpty()) {
-                    // Model finished without calling more tools
                     messages.add(LlmMessage("assistant", resp.content))
+                    val missingReq = task.requiredFiles.filter { req -> !File(ws.rootDir, req).let { it.isFile && it.length() > 0 } }
+                    if (missingReq.isNotEmpty() && turn < maxToolTurns - 1) {
+                        emit("progress", "Nudging worker to write missing deliverable(s): ${missingReq.joinToString(", ")}")
+                        messages.add(LlmMessage("user", "You have not created required file(s): ${missingReq.joinToString(", ")}. Call write_file to create them now, then run run_validation and complete_task."))
+                        continue
+                    }
                     break
                 }
 
