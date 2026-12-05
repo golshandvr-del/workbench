@@ -40,6 +40,7 @@ class MissionMapView(context: Context) : View(context) {
     private var lay = MissionModel.layout(model)
     private val d = resources.displayMetrics.density
     private var zoom = 1f
+    private var userInteracted = false
     private var panX = 0f
     private var panY = 0f
     private var pulse = 0f
@@ -77,8 +78,19 @@ class MissionMapView(context: Context) : View(context) {
     override fun onDetachedFromWindow() { animator?.cancel(); animator = null; super.onDetachedFromWindow() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val h = (lay.height * d).toInt().coerceIn((220 * d).toInt(), (560 * d).toInt())
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h)
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val fitZoom = if (w > 0 && lay.width > 0f) (w / (lay.width * d)).coerceIn(0.65f, 1.0f) else 1f
+        val h = (lay.height * d * fitZoom).toInt().coerceIn((200 * d).toInt(), (560 * d).toInt())
+        setMeasuredDimension(w, h)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!userInteracted && w > 0 && lay.width > 0f) {
+            zoom = (w / (lay.width * d)).coerceIn(0.65f, 1.0f)
+            panX = 0f
+            panY = 0f
+        }
     }
 
     private fun clamp() {
@@ -93,7 +105,7 @@ class MissionMapView(context: Context) : View(context) {
         canvas.drawColor(tok("window"))
         val lanes = lanes()
         if (model["empty"] == true) {
-            text.color = tok("text_dim"); text.textSize = 14 * d; text.typeface = Typeface.DEFAULT
+            text.color = tok("text_dim"); text.textSize = 14 * d; text.typeface = Typeface.SANS_SERIF
             canvas.drawText("No AI lanes yet — set the team size or add tasks.", width / 2f, height / 2f, text)
             return
         }
@@ -138,7 +150,7 @@ class MissionMapView(context: Context) : View(context) {
         fill.color = tok("go_deep"); rect.set(l.capsuleX, l.midY - 15f, l.capsuleX + l.capsuleW, l.midY + 15f)
         canvas.drawRoundRect(rect, 15f, 15f, fill)
         stroke.color = tok("go"); stroke.strokeWidth = 1.5f; canvas.drawRoundRect(rect, 15f, 15f, stroke)
-        text.typeface = Typeface.DEFAULT_BOLD; text.textSize = 11f; text.color = tok("go_hi"); text.letterSpacing = 0.08f
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); text.textSize = 11f; text.color = tok("go_hi"); text.letterSpacing = 0.08f
         canvas.drawText("PROJECT START", l.capsuleX + l.capsuleW / 2, l.midY + 4f, text)
         text.letterSpacing = 0f
         stroke.color = tok("go"); stroke.strokeWidth = 2f; canvas.drawLine(l.capsuleX + l.capsuleW, l.midY, sx, sy, stroke)
@@ -158,9 +170,9 @@ class MissionMapView(context: Context) : View(context) {
             path.close()
             fill.color = tok("go_deep"); canvas.drawPath(path, fill)
             stroke.color = tok("go"); stroke.strokeWidth = 1.8f; canvas.drawPath(path, stroke)
-            text.typeface = Typeface.DEFAULT_BOLD; text.textSize = 11f; text.color = tok("go_hi")
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); text.textSize = 11f; text.color = tok("go_hi")
             canvas.drawText(Json.int(lane["number"]).toString(), l.hexX, y + 4f, text)
-            text.typeface = Typeface.DEFAULT; text.textSize = 9f; text.color = tok("text_dim")
+            text.typeface = Typeface.SANS_SERIF; text.textSize = 9f; text.color = tok("text_dim")
             canvas.drawText(Json.str(lane["name"]).take(12), l.hexX, y + hr + 12f, text)
         }
         // task circles
@@ -188,7 +200,7 @@ class MissionMapView(context: Context) : View(context) {
                 "attention" -> {
                     fill.color = tok("idle"); canvas.drawCircle(x, y, tr, fill)
                     stroke.color = tok("warn"); stroke.strokeWidth = 2f; canvas.drawCircle(x, y, tr, stroke)
-                    text.typeface = Typeface.DEFAULT_BOLD; text.textSize = 12f; text.color = tok("warn")
+                    text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); text.textSize = 12f; text.color = tok("warn")
                     canvas.drawText("!", x, y + 4f, text)
                 }
                 else -> {
@@ -227,7 +239,7 @@ class MissionMapView(context: Context) : View(context) {
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
-            panX += dx; panY += dy; clamp(); invalidate(); return true
+            userInteracted = true; panX += dx; panY += dy; clamp(); invalidate(); return true
         }
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             nodeAt(e.x, e.y)?.let { onTap?.invoke(it) }; return true

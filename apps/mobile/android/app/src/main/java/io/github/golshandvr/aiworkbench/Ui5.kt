@@ -1,37 +1,43 @@
 package io.github.golshandvr.aiworkbench
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import io.github.golshandvr.aiworkbench.core.Shell5
 import io.github.golshandvr.aiworkbench.core.Tokens5
 import kotlin.math.roundToInt
 
 /**
- * The 5.x look on Android views (roadmap 6.0.0 / mobile 3.0.0, expanded in 4.1.0):
- * theme preference, colours from [Tokens5], and phone-first building blocks —
- * cards, caps labels, titles, body text, rounded buttons, styled inputs, status badges,
- * KPI stat rows, horizontal progress bars, and chat bubbles — in Midnight or Daylight.
+ * The 5.x look on Android views (upgraded in v4.2.0):
+ * Explicit SANS_SERIF typography across all OEMs, Midnight/Daylight themed cards,
+ * rounded buttons, high-contrast inputs, status pill badges, KPI stat tiles,
+ * progress bars, chat bubbles, custom themed sheet dialogs, and rich Markdown rendering.
  */
 object Ui5 {
     private const val PREFS = "aiwb_ui"
     private const val KEY_THEME = "theme"
     private const val KEY_TAB = "tab"
 
+    private val SANS_REGULAR: Typeface = Typeface.SANS_SERIF
+    private val SANS_BOLD: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** The stored theme; Midnight (dark) when nothing was chosen yet. */
     fun theme(ctx: Context): String = Tokens5.theme(prefs(ctx).getString(KEY_THEME, null))
 
     fun setTheme(ctx: Context, name: String) = prefs(ctx).edit().putString(KEY_THEME, Tokens5.theme(name)).apply()
@@ -40,7 +46,6 @@ object Ui5 {
 
     fun setTab(ctx: Context, key: String) = prefs(ctx).edit().putString(KEY_TAB, Shell5.tab(key)).apply()
 
-    /** Call before `super.onCreate` so the window, status bar and default widgets use the chosen theme. */
     fun apply(activity: Activity) = activity.setTheme(
         if (theme(activity) == Tokens5.DAYLIGHT) R.style.Theme_AIWB_Daylight else R.style.Theme_AIWB_Midnight,
     )
@@ -49,7 +54,6 @@ object Ui5 {
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).roundToInt()
 
-    /** Desktop points → phone sp (the desktop type scale, read at arm's length). */
     fun sp(role: String): Float = Tokens5.TYPE.getValue(role).pt * 1.5f
 
     fun shape(ctx: Context, fill: Int, radiusDp: Int, stroke: Int? = null): GradientDrawable = GradientDrawable().apply {
@@ -63,7 +67,6 @@ object Ui5 {
             bottomMargin = dp(ctx, bottomDp)
         }
 
-    /** A raised panel with a thin border (desktop card). */
     fun card(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = shape(ctx, c(ctx, "raised"), Tokens5.GEOMETRY.getValue("radius_bubble"), c(ctx, "line"))
@@ -72,11 +75,10 @@ object Ui5 {
         layoutParams = matchWrap(ctx, 12)
     }
 
-    /** Small upper-case section label (desktop `label_caps`). */
     fun caps(ctx: Context, text: String): TextView = TextView(ctx).apply {
         this.text = text.uppercase()
         textSize = sp("label_caps")
-        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = SANS_BOLD
         letterSpacing = 0.08f
         setTextColor(c(ctx, "text_faint"))
         layoutParams = matchWrap(ctx, 6)
@@ -85,7 +87,7 @@ object Ui5 {
     fun title(ctx: Context, text: String): TextView = TextView(ctx).apply {
         this.text = text
         textSize = sp("title")
-        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = SANS_BOLD
         setTextColor(c(ctx, "text"))
         layoutParams = matchWrap(ctx, 4)
     }
@@ -93,17 +95,17 @@ object Ui5 {
     fun body(ctx: Context, text: String, role: String = "body", color: String = "text_dim"): TextView = TextView(ctx).apply {
         this.text = text
         textSize = sp(role)
+        typeface = if (role.startsWith("mono")) Typeface.MONOSPACE else SANS_REGULAR
         setTextColor(c(ctx, color))
-        if (role.startsWith("mono")) typeface = Typeface.MONOSPACE
-        setLineSpacing(0f, 1.15f)
+        setLineSpacing(0f, 1.18f)
         layoutParams = matchWrap(ctx, 8)
     }
 
-    /** A rounded button: blue for the main action of a card, a quiet raised one otherwise. */
     fun button(ctx: Context, text: String, primary: Boolean = false, onClick: () -> Unit): Button = Button(ctx).apply {
         this.text = text
         isAllCaps = false
         textSize = sp("body")
+        typeface = if (primary) SANS_BOLD else SANS_REGULAR
         stateListAnimator = null
         val radius = Tokens5.GEOMETRY.getValue("radius_ctl")
         val fill = if (primary) c(ctx, "active") else c(ctx, "raised_hi")
@@ -118,12 +120,12 @@ object Ui5 {
         setOnClickListener { onClick() }
     }
 
-    /** High-contrast rounded text input styled cleanly for Midnight and Daylight. */
     fun input(ctx: Context, hintText: String, initial: String = "", minLines: Int = 1): EditText = EditText(ctx).apply {
         hint = hintText
         if (initial.isNotEmpty()) setText(initial)
         this.minLines = minLines
         textSize = sp("body")
+        typeface = SANS_REGULAR
         setTextColor(c(ctx, "text"))
         setHintTextColor(c(ctx, "text_faint"))
         background = shape(ctx, c(ctx, "window"), Tokens5.GEOMETRY.getValue("radius_ctl"), c(ctx, "line"))
@@ -133,7 +135,6 @@ object Ui5 {
         layoutParams = matchWrap(ctx, 10)
     }
 
-    /** Color-coded status pill badge: ok | active | warn | err | muted. */
     fun badge(ctx: Context, text: String, tone: String = "muted"): TextView {
         val isDark = theme(ctx) != Tokens5.DAYLIGHT
         val (bg, fg) = when (tone) {
@@ -150,7 +151,7 @@ object Ui5 {
         return TextView(ctx).apply {
             this.text = text.uppercase()
             textSize = sp("label_caps")
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = SANS_BOLD
             letterSpacing = 0.05f
             setTextColor(fg)
             background = shape(ctx, bg, 12)
@@ -163,14 +164,13 @@ object Ui5 {
         }
     }
 
-    /** Compact horizontal row of KPI metric tiles. */
     fun statRow(ctx: Context, items: List<Pair<String, String>>): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = matchWrap(ctx, 10)
         items.forEachIndexed { idx, (value, label) ->
             val tile = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = shape(ctx, c(ctx, "window"), Tokens5.GEOMETRY.getValue("radius_ctl"), c(ctx, "line"))
+                background = shape(ctx, c(ctx, "raised"), Tokens5.GEOMETRY.getValue("radius_ctl"), c(ctx, "line"))
                 val p = dp(ctx, 10)
                 setPadding(p, p, p, p)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -179,12 +179,13 @@ object Ui5 {
                 addView(TextView(ctx).apply {
                     text = value
                     textSize = sp("title")
-                    setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                    typeface = SANS_BOLD
                     setTextColor(c(ctx, "text"))
                 })
                 addView(TextView(ctx).apply {
                     text = label
                     textSize = sp("label_caps")
+                    typeface = SANS_BOLD
                     setTextColor(c(ctx, "text_faint"))
                 })
             }
@@ -192,14 +193,13 @@ object Ui5 {
         }
     }
 
-    /** Sleek rounded horizontal progress bar (0..100). */
     fun progressBar(ctx: Context, percent: Int): LinearLayout {
         val pct = percent.coerceIn(0, 100)
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = shape(ctx, c(ctx, "window"), 6, c(ctx, "line"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 10)).apply {
-                bottomMargin = dp(ctx, 10)
+            background = shape(ctx, c(ctx, "raised"), 6, c(ctx, "line"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 8)).apply {
+                bottomMargin = dp(ctx, 12)
             }
             if (pct > 0) {
                 addView(View(ctx).apply {
@@ -215,7 +215,6 @@ object Ui5 {
         }
     }
 
-    /** Phone-first chat bubble for Project Manager conversations. */
     fun chatBubble(ctx: Context, sender: String, text: String, isUser: Boolean, meta: String = ""): LinearLayout {
         val wrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -235,15 +234,16 @@ object Ui5 {
             addView(TextView(ctx).apply {
                 this.text = if (meta.isNotEmpty()) "$sender · $meta" else sender
                 textSize = sp("label_caps")
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                typeface = SANS_BOLD
                 setTextColor(if (isUser) c(ctx, "active_text") else c(ctx, "text_faint"))
                 setPadding(0, 0, 0, dp(ctx, 4))
             })
             addView(TextView(ctx).apply {
                 this.text = text
                 textSize = sp("body")
+                typeface = SANS_REGULAR
                 setTextColor(if (isUser) c(ctx, "active_text") else c(ctx, "text"))
-                setLineSpacing(0f, 1.18f)
+                setLineSpacing(0f, 1.2f)
                 setTextIsSelectable(true)
             })
         }
@@ -251,12 +251,125 @@ object Ui5 {
         return wrap
     }
 
-    /** Thin hairline divider inside cards. */
     fun divider(ctx: Context): View = View(ctx).apply {
         setBackgroundColor(c(ctx, "line"))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1).coerceAtLeast(1)).apply {
             topMargin = dp(ctx, 6)
             bottomMargin = dp(ctx, 10)
         }
+    }
+
+    /** Renders lightweight Markdown (headings, bullets, body) in clean Midnight/Daylight typography. */
+    fun markdownView(ctx: Context, markdown: String): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        for (raw in markdown.lines()) {
+            val line = raw.trimEnd()
+            when {
+                line.isBlank() -> addView(View(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(1, dp(ctx, 6))
+                })
+                line.startsWith("# ") -> addView(TextView(ctx).apply {
+                    text = line.removePrefix("# ").trim()
+                    textSize = sp("title") + 2f
+                    typeface = SANS_BOLD
+                    setTextColor(c(ctx, "text"))
+                    layoutParams = matchWrap(ctx, 6)
+                })
+                line.startsWith("## ") -> addView(TextView(ctx).apply {
+                    text = line.removePrefix("## ").trim().uppercase()
+                    textSize = sp("label_caps")
+                    typeface = SANS_BOLD
+                    letterSpacing = 0.08f
+                    setTextColor(c(ctx, "active"))
+                    setPadding(0, dp(ctx, 8), 0, dp(ctx, 2))
+                    layoutParams = matchWrap(ctx, 4)
+                })
+                line.startsWith("- ") || line.startsWith("* ") -> addView(TextView(ctx).apply {
+                    text = "• " + line.substring(2).trim()
+                    textSize = sp("body")
+                    typeface = SANS_REGULAR
+                    setTextColor(c(ctx, "text"))
+                    setLineSpacing(0f, 1.18f)
+                    setPadding(dp(ctx, 6), 0, 0, 0)
+                    layoutParams = matchWrap(ctx, 4)
+                })
+                else -> addView(TextView(ctx).apply {
+                    text = line
+                    textSize = sp("body")
+                    typeface = SANS_REGULAR
+                    setTextColor(c(ctx, "text_dim"))
+                    setLineSpacing(0f, 1.18f)
+                    layoutParams = matchWrap(ctx, 4)
+                })
+            }
+        }
+    }
+
+    /** Custom Midnight/Daylight themed dialog replacing flat grey Android AlertDialogs. */
+    fun sheetDialog(
+        ctx: Context,
+        titleText: String,
+        bodyView: View,
+        positiveLabel: String = "OK",
+        onPositive: (() -> Unit)? = null,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null,
+    ) {
+        val dlg = Dialog(ctx)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(ctx, c(ctx, "raised"), 16, c(ctx, "line"))
+            val p = dp(ctx, 18)
+            setPadding(p, p, p, p)
+        }
+        container.addView(TextView(ctx).apply {
+            text = titleText
+            textSize = sp("title") + 1f
+            typeface = SANS_BOLD
+            setTextColor(c(ctx, "text"))
+            layoutParams = matchWrap(ctx, 10)
+        })
+        container.addView(divider(ctx))
+        val scroll = ScrollView(ctx).apply {
+            addView(bodyView)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        container.addView(scroll)
+        container.addView(divider(ctx))
+        val actions = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = matchWrap(ctx, 0)
+        }
+        if (secondaryLabel != null) {
+            actions.addView(button(ctx, secondaryLabel, primary = false) {
+                dlg.dismiss()
+                onSecondary?.invoke()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(ctx, 8)
+                }
+            })
+        }
+        actions.addView(button(ctx, positiveLabel, primary = true) {
+            dlg.dismiss()
+            onPositive?.invoke()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        container.addView(actions)
+
+        val outer = LinearLayout(ctx).apply {
+            val m = dp(ctx, 14)
+            setPadding(m, m, m, m)
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dlg.setContentView(outer)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (ctx.resources.displayMetrics.heightPixels * 0.82f).toInt())
+        }
+        dlg.show()
     }
 }

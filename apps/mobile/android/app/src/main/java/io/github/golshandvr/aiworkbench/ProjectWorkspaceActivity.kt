@@ -6,8 +6,9 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
-import android.widget.HorizontalScrollView
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -19,11 +20,13 @@ import io.github.golshandvr.aiworkbench.core.Json
 import java.util.concurrent.Executors
 
 /**
- * Phone-first Autonomous Project Workspace (ADR-010, upgraded v4.1.0).
+ * Phone-first Autonomous Project Workspace (ADR-010, upgraded v4.2.0).
  *
- * Features live KPI header & progress bar, streaming PM Chat bubbles, embedded
- * Mission Map canvas on the AI Team tab, live background status polling, and
- * full local Files & Git branch/commit/restore controls.
+ * - Zero-flicker full-width segmented tab bar (no recreate() flash)
+ * - Smart KPI header (Tasks Done, Active, Tokens or Cost) + progress bar
+ * - Midnight/Daylight themed sheet dialogs with formatted Markdown rendering
+ * - Live streaming PM Chat bubbles + auto-polling AI Team with embedded MissionMapView
+ * - One-tap inspection of each worker's changed files directly from task cards
  */
 class ProjectWorkspaceActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -31,8 +34,11 @@ class ProjectWorkspaceActivity : Activity() {
     private lateinit var projectId: String
     private lateinit var content: LinearLayout
     private lateinit var scroll: ScrollView
+    private lateinit var tabsBar: LinearLayout
     private var activeTab = "chat"
     private var streamingTextView: TextView? = null
+
+    private val tabs = listOf("chat" to "PM Chat", "team" to "AI Team", "files" to "Files", "events" to "Events")
 
     private val livePoller = object : Runnable {
         override fun run() {
@@ -58,29 +64,18 @@ class ProjectWorkspaceActivity : Activity() {
             setBackgroundColor(Ui5.c(this@ProjectWorkspaceActivity, "window"))
         }
 
-        val tabsBar = LinearLayout(this).apply {
+        tabsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            val p = Ui5.dp(this@ProjectWorkspaceActivity, 8)
-            setPadding(p, p, p, p)
+            val h = Ui5.dp(this@ProjectWorkspaceActivity, 12)
+            val v = Ui5.dp(this@ProjectWorkspaceActivity, 8)
+            setPadding(h, v, h, v)
         }
-        for ((key, label) in listOf("chat" to "PM Chat", "team" to "AI Team", "files" to "Files & Git", "events" to "Events")) {
-            tabsBar.addView(Ui5.button(this, label, primary = key == activeTab) {
-                if (activeTab != key) {
-                    activeTab = key
-                    recreate()
-                }
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    rightMargin = Ui5.dp(this@ProjectWorkspaceActivity, 8)
-                }
-            })
-        }
-        outer.addView(HorizontalScrollView(this).apply { addView(tabsBar) })
+        outer.addView(tabsBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = Ui5.dp(this@ProjectWorkspaceActivity, 16)
-            setPadding(p, p, p, p)
+            setPadding(p, Ui5.dp(this@ProjectWorkspaceActivity, 6), p, p)
         }
         scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -88,7 +83,29 @@ class ProjectWorkspaceActivity : Activity() {
         }
         outer.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(outer)
+        rebuildTabs()
         render()
+    }
+
+    private fun rebuildTabs() {
+        tabsBar.removeAllViews()
+        tabs.forEachIndexed { idx, (key, label) ->
+            val btn: Button = Ui5.button(this, label, primary = key == activeTab) {
+                if (activeTab != key) {
+                    activeTab = key
+                    rebuildTabs()
+                    render()
+                    scroll.scrollTo(0, 0)
+                }
+            }.apply {
+                minHeight = Ui5.dp(this@ProjectWorkspaceActivity, 40)
+                setPadding(Ui5.dp(this@ProjectWorkspaceActivity, 6), 0, Ui5.dp(this@ProjectWorkspaceActivity, 6), 0)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < tabs.lastIndex) rightMargin = Ui5.dp(this@ProjectWorkspaceActivity, 6)
+                }
+            }
+            tabsBar.addView(btn)
+        }
     }
 
     override fun onResume() {
@@ -128,17 +145,28 @@ class ProjectWorkspaceActivity : Activity() {
         }
     }
 
+    private fun formatTokens(n: Int): String = when {
+        n >= 1_000_000 -> "%.1fM".format(n / 1_000_000.0)
+        n >= 1_000 -> "%.1fk".format(n / 1_000.0)
+        else -> "$n"
+    }
+
     private fun renderProjectHeader() {
         val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
         val done = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
         val total = st.tasks.size
         val pct = if (total == 0) 0 else (done * 100) / total
         val active = st.tasks.count { it.status.isActive() }
+        val thirdMetric = if (st.totalCostUsd() > 0.0) {
+            "\$${"%.3f".format(st.totalCostUsd())}" to "EST. COST"
+        } else {
+            formatTokens(st.totalTokens()) to "TOKENS"
+        }
 
         content.addView(Ui5.statRow(this, listOf(
             "$done/$total" to "TASKS DONE",
             "$active" to "ACTIVE",
-            "\$${"%.3f".format(st.totalCostUsd())}" to "EST. COST",
+            thirdMetric,
         )))
         if (total > 0) content.addView(Ui5.progressBar(this, pct))
 
@@ -161,6 +189,7 @@ class ProjectWorkspaceActivity : Activity() {
         val st = store.load()
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
         val pmProfile = cfg.modelProfiles.firstOrNull { it.id == st.managerModelProfileId.ifEmpty { cfg.defaultManagerProfileId } }
+            ?: cfg.modelProfiles.firstOrNull { it.enabled }
 
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Project Manager"))
@@ -174,11 +203,11 @@ class ProjectWorkspaceActivity : Activity() {
                 addView(Ui5.title(this@ProjectWorkspaceActivity, st.spec.title.ifBlank { projectId }))
                 addView(Ui5.body(this@ProjectWorkspaceActivity, st.spec.summary))
                 addView(Ui5.button(this@ProjectWorkspaceActivity, "Inspect Full Specification") {
-                    AlertDialog.Builder(this@ProjectWorkspaceActivity)
-                        .setTitle("PROJECT_SPEC.md")
-                        .setMessage(st.spec.toMarkdown())
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                    Ui5.sheetDialog(
+                        this@ProjectWorkspaceActivity,
+                        "PROJECT_SPEC.md",
+                        Ui5.markdownView(this@ProjectWorkspaceActivity, st.spec.toMarkdown()),
+                    )
                 })
                 if (!st.spec.approved) {
                     addView(Ui5.button(this@ProjectWorkspaceActivity, "Approve Specification", primary = true) {
@@ -225,9 +254,8 @@ class ProjectWorkspaceActivity : Activity() {
                 }
             }
 
-            // Live streaming placeholder (hidden until user sends a message)
             val liveStreamView = Ui5.body(this@ProjectWorkspaceActivity, "", color = "text").apply {
-                visibility = android.view.View.GONE
+                visibility = View.GONE
             }
             streamingTextView = liveStreamView
             addView(liveStreamView)
@@ -245,7 +273,7 @@ class ProjectWorkspaceActivity : Activity() {
 
     private fun sendWithStreaming(txt: String) {
         val tv = streamingTextView
-        tv?.visibility = android.view.View.VISIBLE
+        tv?.visibility = View.VISIBLE
         tv?.text = "Project Manager is thinking…"
         val acc = StringBuilder()
         executor.execute {
@@ -254,9 +282,7 @@ class ProjectWorkspaceActivity : Activity() {
                     acc.append(chunk)
                     val snapshot = acc.toString()
                     main.post {
-                        if (!isFinishing && !isDestroyed) {
-                            tv?.text = snapshot
-                        }
+                        if (!isFinishing && !isDestroyed) tv?.text = snapshot
                     }
                 }
             }
@@ -265,8 +291,7 @@ class ProjectWorkspaceActivity : Activity() {
                 outcome.fold(
                     onSuccess = { render() },
                     onFailure = { e ->
-                        AlertDialog.Builder(this).setTitle("Manager Error").setMessage(e.message ?: e.javaClass.simpleName)
-                            .setPositiveButton(android.R.string.ok, null).show()
+                        Ui5.sheetDialog(this, "Manager Error", Ui5.body(this, e.message ?: e.javaClass.simpleName, color = "text"))
                         render()
                     },
                 )
@@ -277,6 +302,7 @@ class ProjectWorkspaceActivity : Activity() {
     private fun renderTeam() {
         val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val fallbackProfile = cfg.modelProfiles.firstOrNull { it.enabled }
         val pendingApprovals = st.approvals.filter { it.status == ApprovalStatus.PENDING }
 
         if (pendingApprovals.isNotEmpty()) {
@@ -300,7 +326,6 @@ class ProjectWorkspaceActivity : Activity() {
             })
         }
 
-        // Live visual Mission Map canvas for autonomous workers
         if (st.tasks.isNotEmpty()) {
             content.addView(Ui5.card(this).apply {
                 addView(Ui5.caps(this@ProjectWorkspaceActivity, "Live Mission Map"))
@@ -325,7 +350,7 @@ class ProjectWorkspaceActivity : Activity() {
             }
             for (t in st.tasks) {
                 val agent = cfg.agentTemplates.firstOrNull { it.id == t.ownerAgentId }
-                val profile = cfg.modelProfiles.firstOrNull { it.id == agent?.modelProfileId }
+                val resolvedProfile = cfg.modelProfiles.firstOrNull { it.id == agent?.modelProfileId } ?: fallbackProfile
                 val tone = when (t.status) {
                     WorkerTaskStatus.ACCEPTED, WorkerTaskStatus.COMPLETED -> "ok"
                     WorkerTaskStatus.RUNNING, WorkerTaskStatus.STARTING, WorkerTaskStatus.UNDER_REVIEW -> "active"
@@ -337,12 +362,17 @@ class ProjectWorkspaceActivity : Activity() {
                 addView(Ui5.title(this@ProjectWorkspaceActivity, t.title))
                 addView(Ui5.body(
                     this@ProjectWorkspaceActivity,
-                    "Worker: ${agent?.name ?: t.ownerAgentId} · Model: ${profile?.displayName ?: "Default"}\n" +
+                    "Worker: ${agent?.name ?: t.ownerAgentId} · Model: ${resolvedProfile?.displayName ?: "Unassigned"}\n" +
                         "Files: ${t.changedFiles.size} · Attempts: ${t.attemptCount}" +
                         (if (t.validationSummary.isNotBlank()) "\nGate: ${t.validationSummary}" else "") +
                         (if (t.lastError.isNotBlank()) "\nError: ${t.lastError}" else ""),
                     role = "mono",
                 ))
+                if (t.changedFiles.isNotEmpty()) {
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Inspect ${t.changedFiles.size} Changed File(s)", primary = true) {
+                        inspectChangedFilesDialog(t.id, t.changedFiles)
+                    })
+                }
                 if (t.status == WorkerTaskStatus.PAUSED || t.status == WorkerTaskStatus.FAILED) {
                     addView(Ui5.button(this@ProjectWorkspaceActivity, "Resume / Retry ${t.id}", primary = true) {
                         AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).resumeTask(t.id)
@@ -361,6 +391,14 @@ class ProjectWorkspaceActivity : Activity() {
         })
     }
 
+    private fun inspectChangedFilesDialog(taskId: String, files: List<String>) {
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (rel in files) {
+            listBox.addView(Ui5.button(this, rel) { openFileDialog(rel) })
+        }
+        Ui5.sheetDialog(this, "$taskId — Changed Files", listBox)
+    }
+
     private fun taskActionsDialog(taskId: String) {
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
         val options = arrayOf("Send extra instruction", "Reassign worker", "Cancel task")
@@ -369,11 +407,10 @@ class ProjectWorkspaceActivity : Activity() {
             when (which) {
                 0 -> {
                     val input = Ui5.input(this, "Additional instruction for worker", minLines = 2)
-                    AlertDialog.Builder(this).setTitle("Instruction for $taskId").setView(input)
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            eng.addTaskInstruction(taskId, input.text.toString())
-                            render()
-                        }.setNegativeButton(android.R.string.cancel, null).show()
+                    Ui5.sheetDialog(this, "Instruction for $taskId", input, "Save", {
+                        eng.addTaskInstruction(taskId, input.text.toString())
+                        render()
+                    }, "Cancel")
                 }
                 1 -> {
                     val names = cfg.agentTemplates.map { "${it.name} (${it.role})" }.toTypedArray()
@@ -400,16 +437,14 @@ class ProjectWorkspaceActivity : Activity() {
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Local Workspace Files (${files.size})"))
             if (files.isEmpty()) addView(Ui5.body(this@ProjectWorkspaceActivity, "No files created yet."))
-            for (rel in files.take(30)) {
+            for (rel in files.take(40)) {
                 addView(Ui5.button(this@ProjectWorkspaceActivity, rel) { openFileDialog(rel) })
             }
             addView(Ui5.button(this@ProjectWorkspaceActivity, "New File") { createOrEditFileDialog("", "") })
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Local Syntax Validation", primary = true) {
                 val res = backend.runCommand(store.filesDir, "check-syntax")
-                AlertDialog.Builder(this@ProjectWorkspaceActivity)
-                    .setTitle(if (res.ok) "Validation Passed" else "Validation Issues")
-                    .setMessage(res.stdout + (if (res.stderr.isNotBlank()) "\n${res.stderr}" else ""))
-                    .setPositiveButton(android.R.string.ok, null).show()
+                val msg = res.stdout + (if (res.stderr.isNotBlank()) "\n${res.stderr}" else "")
+                Ui5.sheetDialog(this@ProjectWorkspaceActivity, if (res.ok) "Validation Passed" else "Validation Issues", Ui5.body(this@ProjectWorkspaceActivity, msg, role = "mono", color = "text"))
             })
         })
 
@@ -425,20 +460,20 @@ class ProjectWorkspaceActivity : Activity() {
             })
             for (c in st.commits.reversed().take(10)) {
                 addView(Ui5.button(this@ProjectWorkspaceActivity, "${c.sha.take(8)} [${c.branch}] ${c.message} (${c.files.size} files)") {
-                    AlertDialog.Builder(this@ProjectWorkspaceActivity)
-                        .setTitle("Commit ${c.sha.take(8)}")
-                        .setMessage("Branch: ${c.branch}\nMessage: ${c.message}\nFiles: ${c.files.joinToString(", ")}\n\nRestore workspace files to this snapshot?")
-                        .setPositiveButton("Restore Snapshot") { _, _ ->
-                            runCatching { git.checkoutCommit(c.sha) }.fold(
-                                onSuccess = { restored ->
-                                    Toast.makeText(this@ProjectWorkspaceActivity, "Restored ${restored.size} file(s)", Toast.LENGTH_SHORT).show()
-                                    render()
-                                },
-                                onFailure = { e -> Toast.makeText(this@ProjectWorkspaceActivity, e.message, Toast.LENGTH_LONG).show() },
-                            )
-                        }
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show()
+                    val details = Ui5.body(
+                        this@ProjectWorkspaceActivity,
+                        "Branch: ${c.branch}\nMessage: ${c.message}\nFiles: ${c.files.joinToString(", ")}\n\nRestore workspace files to this snapshot?",
+                        color = "text",
+                    )
+                    Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Commit ${c.sha.take(8)}", details, "Restore Snapshot", {
+                        runCatching { git.checkoutCommit(c.sha) }.fold(
+                            onSuccess = { restored ->
+                                Toast.makeText(this@ProjectWorkspaceActivity, "Restored ${restored.size} file(s)", Toast.LENGTH_SHORT).show()
+                                render()
+                            },
+                            onFailure = { e -> Toast.makeText(this@ProjectWorkspaceActivity, e.message, Toast.LENGTH_LONG).show() },
+                        )
+                    }, "Cancel")
                 })
             }
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Open Classic Guided / GitHub Sync") {
@@ -453,12 +488,9 @@ class ProjectWorkspaceActivity : Activity() {
         val store = AutonomyRuntimeHolder.projectStore(this, projectId)
         val backend = AutonomyRuntimeHolder.localBackend()
         val body = runCatching { backend.readFile(store.filesDir, rel) }.getOrElse { it.message ?: "error" }
-        AlertDialog.Builder(this)
-            .setTitle(rel)
-            .setMessage(body.take(8000))
-            .setPositiveButton("Edit") { _, _ -> createOrEditFileDialog(rel, body) }
-            .setNegativeButton(android.R.string.ok, null)
-            .show()
+        val view = if (rel.endsWith(".md", true)) Ui5.markdownView(this, body.take(12_000))
+        else Ui5.body(this, body.take(12_000), role = "mono", color = "text").apply { setTextIsSelectable(true) }
+        Ui5.sheetDialog(this, rel, view, "Close", null, "Edit") { createOrEditFileDialog(rel, body) }
     }
 
     private fun createOrEditFileDialog(initialPath: String, initialContent: String) {
@@ -466,26 +498,22 @@ class ProjectWorkspaceActivity : Activity() {
         val bodyIn = Ui5.input(this, "File content", initialContent, minLines = 6)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@ProjectWorkspaceActivity, 16); setPadding(p, p, p, p)
             addView(pathIn); addView(bodyIn)
         }
-        AlertDialog.Builder(this).setTitle(if (initialPath.isEmpty()) "New File" else "Edit $initialPath").setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val p = pathIn.text.toString().trim()
-                if (p.isEmpty()) return@setPositiveButton
-                runCatching {
-                    val store = AutonomyRuntimeHolder.projectStore(this, projectId)
-                    AutonomyRuntimeHolder.localBackend().writeFile(store.filesDir, p, bodyIn.text.toString())
-                }.fold(
-                    onSuccess = {
-                        Toast.makeText(this, "Saved $p", Toast.LENGTH_SHORT).show()
-                        render()
-                    },
-                    onFailure = { e -> Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() },
-                )
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        Ui5.sheetDialog(this, if (initialPath.isEmpty()) "New File" else "Edit $initialPath", box, "Save", {
+            val p = pathIn.text.toString().trim()
+            if (p.isEmpty()) return@sheetDialog
+            runCatching {
+                val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+                AutonomyRuntimeHolder.localBackend().writeFile(store.filesDir, p, bodyIn.text.toString())
+            }.fold(
+                onSuccess = {
+                    Toast.makeText(this, "Saved $p", Toast.LENGTH_SHORT).show()
+                    render()
+                },
+                onFailure = { e -> Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() },
+            )
+        }, "Cancel")
     }
 
     private fun switchBranchDialog() {
@@ -494,24 +522,18 @@ class ProjectWorkspaceActivity : Activity() {
         val branchIn = Ui5.input(this, "Branch name (e.g. aiwb/feature-x)", st.activeBranch)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@ProjectWorkspaceActivity, 16); setPadding(p, p, p, p)
             addView(Ui5.body(this@ProjectWorkspaceActivity, "Existing: ${st.branches.joinToString(", ")}"))
             addView(branchIn)
         }
-        AlertDialog.Builder(this).setTitle("Create / Switch Branch").setView(box)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val raw = branchIn.text.toString().trim().replace(Regex("[^A-Za-z0-9/_.-]"), "-")
-                if (raw.isEmpty() || raw in setOf("main", "master")) {
-                    Toast.makeText(this, "Use a safe project branch name (not protected main/master)", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-                store.update { cur ->
-                    cur.copy(activeBranch = raw, branches = (cur.branches + raw).distinct())
-                }
-                render()
+        Ui5.sheetDialog(this, "Create / Switch Branch", box, "Switch", {
+            val raw = branchIn.text.toString().trim().replace(Regex("[^A-Za-z0-9/_.-]"), "-")
+            if (raw.isEmpty() || raw in setOf("main", "master")) {
+                Toast.makeText(this, "Use a safe project branch name (not protected main/master)", Toast.LENGTH_LONG).show()
+                return@sheetDialog
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            store.update { cur -> cur.copy(activeBranch = raw, branches = (cur.branches + raw).distinct()) }
+            render()
+        }, "Cancel")
     }
 
     private fun renderEvents() {
@@ -520,7 +542,7 @@ class ProjectWorkspaceActivity : Activity() {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Usage & Cost"))
             addView(Ui5.statRow(this@ProjectWorkspaceActivity, listOf(
                 "${st.usage.size}" to "API CALLS",
-                "${st.totalTokens()}" to "TOKENS",
+                formatTokens(st.totalTokens()) to "TOKENS",
                 "\$${"%.4f".format(st.totalCostUsd())}" to "EST. USD",
             )))
         })
@@ -552,8 +574,7 @@ class ProjectWorkspaceActivity : Activity() {
                         render()
                     },
                     onFailure = { e ->
-                        AlertDialog.Builder(this).setTitle("Error").setMessage(e.message ?: e.javaClass.simpleName)
-                            .setPositiveButton(android.R.string.ok, null).show()
+                        Ui5.sheetDialog(this, "Error", Ui5.body(this, e.message ?: e.javaClass.simpleName, color = "text"))
                         render()
                     },
                 )

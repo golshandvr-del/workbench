@@ -107,7 +107,7 @@ class MainActivity : Activity() {
     private fun header(text: String) = TextView(this).apply {
         this.text = text
         textSize = 24f
-        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
         setTextColor(Ui5.c(this@MainActivity, "text"))
         setPadding(0, Ui5.dp(this@MainActivity, 8), 0, Ui5.dp(this@MainActivity, 16))
     }

@@ -31,6 +31,7 @@ data class WorkerExecutionResult(
     val error: String = "",
     val failureCategory: FailureCategory = FailureCategory.NONE,
     val events: List<ExecutionEvent> = emptyList(),
+    val usageRecords: List<UsageRecord> = emptyList(),
 )
 
 class WorkerRuntime(
@@ -106,6 +107,7 @@ class WorkerRuntime(
         val attemptId = task.attemptId.ifEmpty { "ATT-${UUID.randomUUID().toString().take(8)}" }
         val ws = gitManager.createWorkerWorkspace(task.id, attemptId)
         val events = ArrayList<ExecutionEvent>()
+        val usageRecords = ArrayList<UsageRecord>()
         fun emit(type: String, msg: String, details: Map<String, String> = emptyMap()) {
             val ev = ExecutionEvent(
                 id = "EVT-${UUID.randomUUID().toString().take(8)}",
@@ -142,7 +144,7 @@ class WorkerRuntime(
                     return WorkerExecutionResult(
                         task.id, attemptId, task.revision, WorkerTaskStatus.CANCELLED, ws,
                         gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
-                        lastValidation, null, error = "Cancelled by user", failureCategory = FailureCategory.CANCELLED, events = events,
+                        lastValidation, null, error = "Cancelled by user", failureCategory = FailureCategory.CANCELLED, events = events, usageRecords = usageRecords,
                     )
                 }
 
@@ -159,6 +161,7 @@ class WorkerRuntime(
                     ),
                 )
 
+                resp.usageRecord?.let { usageRecords.add(it) }
                 if (resp.content.isNotBlank()) {
                     workerNotes = resp.content.take(2000)
                     emit("progress", resp.content.take(200))
@@ -177,7 +180,7 @@ class WorkerRuntime(
                         return WorkerExecutionResult(
                             task.id, attemptId, task.revision, WorkerTaskStatus.CANCELLED, ws,
                             gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
-                            lastValidation, null, error = "Cancelled by user", failureCategory = FailureCategory.CANCELLED, events = events,
+                            lastValidation, null, error = "Cancelled by user", failureCategory = FailureCategory.CANCELLED, events = events, usageRecords = usageRecords,
                         )
                     }
                     val args = call.argumentsObj()
@@ -217,7 +220,7 @@ class WorkerRuntime(
                             return WorkerExecutionResult(
                                 task.id, attemptId, task.revision, WorkerTaskStatus.WAITING_INPUT, ws,
                                 gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
-                                lastValidation, null, pendingApproval = req, workerNotes = workerNotes, events = events,
+                                lastValidation, null, pendingApproval = req, workerNotes = workerNotes, events = events, usageRecords = usageRecords,
                             )
                         }
                         PermissionDecision.Allow -> Unit
@@ -322,7 +325,7 @@ class WorkerRuntime(
                 workerNotes = workerNotes,
                 error = if (gate.passed) "" else gate.summary,
                 failureCategory = gate.category,
-                events = events,
+                events = events, usageRecords = usageRecords,
             )
         } catch (e: LlmException) {
             emit("error", "Provider error: ${e.message}")
@@ -330,7 +333,7 @@ class WorkerRuntime(
                 task.id, attemptId, task.revision, WorkerTaskStatus.FAILED, ws,
                 gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
                 lastValidation, null, workerNotes = workerNotes,
-                error = e.message ?: e.kind.name, failureCategory = FailureCategory.PROVIDER_ERROR, events = events,
+                error = e.message ?: e.kind.name, failureCategory = FailureCategory.PROVIDER_ERROR, events = events, usageRecords = usageRecords,
             )
         } catch (e: Exception) {
             emit("error", "Worker exception: ${e.message}")
@@ -338,7 +341,7 @@ class WorkerRuntime(
                 task.id, attemptId, task.revision, WorkerTaskStatus.FAILED, ws,
                 gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
                 lastValidation, null, workerNotes = workerNotes,
-                error = e.message ?: e.javaClass.simpleName, failureCategory = FailureCategory.PROVIDER_ERROR, events = events,
+                error = e.message ?: e.javaClass.simpleName, failureCategory = FailureCategory.PROVIDER_ERROR, events = events, usageRecords = usageRecords,
             )
         }
     }

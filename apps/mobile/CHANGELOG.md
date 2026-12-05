@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## [4.2.0] - 2026-12-05
+
+### On-Device Visual & Technical Fixes (Real-Phone Feedback Pass)
+- **Fixed `Vv1.0` Mission Map label & left-edge clipping (`MissionBridge.kt`, `MissionMapView.kt`):** Version label now renders cleanly as `V1.0` instead of `Vv1.0`, and `MissionMapView` auto-fits initial zoom to screen width so the full `PROJECT START` capsule through lane chevrons fits cleanly on narrow phones without clipping.
+- **Explicit `SANS_SERIF` typography (`Ui5.kt`, `MainActivity.kt`, `MissionMapView.kt`):** Eliminates serif font fallback on OEM Android skins (MIUI/HyperOS).
+- **Midnight/Daylight themed sheet dialogs & Markdown renderer (`Ui5.sheetDialog`, `Ui5.markdownView`):** Replaces flat grey system `AlertDialog` popups with custom themed dialogs and formatted Markdown rendering for `PROJECT_SPEC.md` and `.md` files.
+- **Fixed worker token usage persistence (`WorkerRuntime.kt`, `ProjectManagerEngine.kt`):** Every worker LLM call's token usage and cost are now persisted into `ProjectAutonomousState.usage` (previously only PM chat usage was saved).
+- **Flicker-free workspace tabs & per-task file inspector (`ProjectWorkspaceActivity.kt`):** Equal-width segmented tab bar switches tabs in-place without `recreate()` flashing; task cards now show the actual resolved model name and an **Inspect N Changed File(s)** button; KPI header displays formatted token count when model pricing is zero.
+
 ## [4.1.0] - 2026-12-05
 
 ### Technical & Visual Polish — Live Streaming, Embedded Mission Map & Multi-Turn Tool Wire Fixes

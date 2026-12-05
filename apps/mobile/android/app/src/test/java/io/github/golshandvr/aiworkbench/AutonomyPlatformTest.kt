@@ -418,6 +418,7 @@ class AutonomyPlatformTest {
         assertTrue(reloaded.events.any { it.type == "file_changed" })
         assertTrue(reloaded.events.any { it.type == "task_completed" })
         assertTrue(reloaded.commits.isNotEmpty())
+        assertTrue("Worker usage records must be persisted", reloaded.usage.any { it.agentId == "tpl-developer" && it.inputTokens > 0 })
         assertTrue(File(reopenedStore.filesDir, "src/TodoApp.kt").isFile)
         assertTrue(File(reopenedStore.filesDir, "tasks_schema.json").isFile)
         assertTrue(File(reopenedStore.filesDir, "TASKS.md").isFile)
@@ -467,6 +468,7 @@ class AutonomyPlatformTest {
         )
         val model = AutonomyMissionBridge.buildMissionModel(st, cfg)
         assertEquals(2, Json.list(model["lanes"]).size)
+        assertEquals("1.0", Json.str(Json.obj(Json.list(model["columns"]).first())["label"]))
     }
 
     @Test

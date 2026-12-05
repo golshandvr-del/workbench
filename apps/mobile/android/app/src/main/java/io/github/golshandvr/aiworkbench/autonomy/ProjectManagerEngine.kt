@@ -400,7 +400,7 @@ class ProjectManagerEngine(
                                 cur.copy(
                                     tasks = nextTasks,
                                     commits = nextCommits,
-                                    events = cur.events + res.events,
+                                    events = cur.events + res.events, usage = cur.usage + res.usageRecords,
                                     consecutiveFailures = 0,
                                 )
                             }
@@ -419,7 +419,7 @@ class ProjectManagerEngine(
                                 }
                                 cur.copy(
                                     tasks = nextTasks,
-                                    events = cur.events + res.events,
+                                    events = cur.events + res.events, usage = cur.usage + res.usageRecords,
                                     consecutiveFailures = cur.consecutiveFailures + 1,
                                 )
                             }
@@ -434,7 +434,7 @@ class ProjectManagerEngine(
                                 if (t.id == currentTask.id) t.copy(status = WorkerTaskStatus.WAITING_INPUT, updatedAt = State.nowUtc()) else t
                             }
                             val nextApprovals = res.pendingApproval?.let { cur.approvals + it } ?: cur.approvals
-                            cur.copy(tasks = nextTasks, approvals = nextApprovals, events = cur.events + res.events)
+                            cur.copy(tasks = nextTasks, approvals = nextApprovals, events = cur.events + res.events, usage = cur.usage + res.usageRecords)
                         }
                     }
 
@@ -444,7 +444,7 @@ class ProjectManagerEngine(
                             val nextTasks = cur.tasks.map { t ->
                                 if (t.id == currentTask.id) t.copy(status = WorkerTaskStatus.CANCELLED, lastError = res.error, updatedAt = State.nowUtc()) else t
                             }
-                            cur.copy(tasks = nextTasks, events = cur.events + res.events)
+                            cur.copy(tasks = nextTasks, events = cur.events + res.events, usage = cur.usage + res.usageRecords)
                         }
                     }
 
@@ -468,7 +468,7 @@ class ProjectManagerEngine(
                                     )
                                 } else t
                             }
-                            cur.copy(tasks = nextTasks, events = cur.events + res.events, consecutiveFailures = nextFailures)
+                            cur.copy(tasks = nextTasks, events = cur.events + res.events, usage = cur.usage + res.usageRecords, consecutiveFailures = nextFailures)
                         }
                     }
                 }

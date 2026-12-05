@@ -62,7 +62,7 @@ object AutonomyMissionBridge {
             )
             versions["VER-0001"] = linkedMapOf<String, Any?>(
                 "version_id" to "VER-0001",
-                "label" to "v1.0",
+                "label" to "1.0",
                 "milestone_ids" to listOf("MS-0001"),
                 "status" to "planned",
             )
