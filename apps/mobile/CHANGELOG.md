@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## [4.4.0] - 2026-12-05
+
+### Animated Loading Indicators & Power Developer Tools
+- **60fps Animated Loading System (`Ui5Loading.kt`):** Added `LoadingShimmerBar` (glowing indeterminate sweep bar), `TypingDotsView` (animated 3-dot wave), and `LiveStageLoader` (multi-stage progress card with live elapsed timer `0.0s`, stage transitions like *Sending request* → *Waiting for response* → *Receiving stream*, and Reduce Motion support) across PM Chat, Build Plan generation, Autonomous Runs, ZIP Export, and API Connection Tests.
+- **Smart Quick-Reply Chips (`ProjectWorkspaceActivity.kt`):** Tappable context-aware quick-reply pills above the PM Chat input box speed up answering clarification questions on a phone keyboard.
+- **Starter Project Blueprints (`ProjectHealth.kt`, `MainActivity.kt`):** One-tap blueprints (Android Kotlin App, Python CLI, Web App, Backend REST API, Blank) pre-configure project instructions on creation.
+- **Global Code Search, Color-Coded Diff Viewer & Project Health Audit (`ProjectHealthAudit`, `LocalGitManager.diffAgainstCommit`, `Ui5Extras.diffView`):** Search symbols across all project files, inspect green/red unified diffs against the last commit, run a 0–100% automated Project Health Audit, and copy any file's code to the clipboard in one tap.
+- **Tests:** Expanded `AutonomyPlatformTest` (139 total tests passing across both Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.3.0] - 2026-12-05
 
 ### Guided 5-Step Flow, Post-Completion Loop, ZIP Export & Sheet Dialog Fix

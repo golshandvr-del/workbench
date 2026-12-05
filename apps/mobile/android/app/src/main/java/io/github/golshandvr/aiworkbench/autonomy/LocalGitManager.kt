@@ -228,6 +228,23 @@ class LocalGitManager(
         return restored
     }
 
+    /** Computes unified diff between the current `files/` tree and a recorded local commit SHA. */
+    fun diffAgainstCommit(sha: String): String {
+        val commitDir = File(vcsDir, "commits/$sha")
+        if (!commitDir.isDirectory) return ""
+        val oldFiles = backend.listFiles(commitDir).toSet()
+        val curFiles = backend.listFiles(mainFilesDir).toSet()
+        val allPaths = (oldFiles + curFiles).sorted()
+        val sb = StringBuilder()
+        for (rel in allPaths) {
+            val oldText = File(commitDir, rel).takeIf { it.isFile }?.readText(Charsets.UTF_8) ?: ""
+            val newText = File(mainFilesDir, rel).takeIf { it.isFile }?.readText(Charsets.UTF_8) ?: ""
+            val d = backend.computeDiff(oldText, newText, rel)
+            if (d.isNotEmpty()) sb.appendLine(d)
+        }
+        return sb.toString().trim()
+    }
+
     fun cleanupWorkspace(ws: WorkerWorkspace) {
         ws.rootDir.deleteRecursively()
     }

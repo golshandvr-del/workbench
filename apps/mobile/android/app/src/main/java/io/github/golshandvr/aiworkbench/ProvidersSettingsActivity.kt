@@ -27,6 +27,7 @@ class ProvidersSettingsActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var root: LinearLayout
+    private lateinit var testLoader: LiveStageLoader
 
     private data class ProviderPreset(val name: String, val format: ApiFormat, val baseUrl: String, val sampleModel: String)
 
@@ -49,10 +50,17 @@ class ProvidersSettingsActivity : Activity() {
             val p = Ui5.dp(this@ProvidersSettingsActivity, 16)
             setPadding(p, p, p, p)
         }
-        setContentView(ScrollView(this).apply {
+        testLoader = LiveStageLoader(this).apply {
+            val h = Ui5.dp(this@ProvidersSettingsActivity, 16)
+            (layoutParams as LinearLayout.LayoutParams).setMargins(h, h, h, 0)
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui5.c(this@ProvidersSettingsActivity, "window"))
-            addView(root)
-        })
+            addView(testLoader)
+            addView(ScrollView(this@ProvidersSettingsActivity).apply { addView(root) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        setContentView(wrap)
         render()
     }
 
@@ -233,7 +241,7 @@ class ProvidersSettingsActivity : Activity() {
     }
 
     private fun testProvider(provider: ProviderConnection) {
-        Toast.makeText(this, "Testing ${provider.name}…", Toast.LENGTH_SHORT).show()
+        testLoader.start("Connecting to ${provider.name} (${provider.format.wire})…")
         executor.execute {
             val res = AutonomyRuntimeHolder.gateway(this).testConnection(provider)
             AutonomyRuntimeHolder.configStore(this).update { cfg ->
@@ -251,6 +259,7 @@ class ProvidersSettingsActivity : Activity() {
             }
             main.post {
                 if (isFinishing || isDestroyed) return@post
+                testLoader.stop()
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
                 render()
             }

@@ -17,7 +17,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.ArrayAdapter
+import android.widget.Spinner
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
+import io.github.golshandvr.aiworkbench.autonomy.ProjectBlueprints
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Project
 import io.github.golshandvr.aiworkbench.core.ProjectStore
@@ -137,31 +140,39 @@ class MainActivity : Activity() {
     }
 
     private fun createAutonomousProjectDialog() {
-        val nameIn = EditText(this).apply { hint = getString(R.string.standalone_project_name); inputType = InputType.TYPE_CLASS_TEXT }
+        val nameIn = Ui5.input(this, getString(R.string.standalone_project_name)).apply { inputType = InputType.TYPE_CLASS_TEXT }
+        val bpSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, ProjectBlueprints.ALL.map { "${it.title} — ${it.description}" })
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@MainActivity, 16); setPadding(p, p, p, p)
+            addView(Ui5.caps(this@MainActivity, "Project Name"))
             addView(nameIn)
+            addView(Ui5.caps(this@MainActivity, "Starter Blueprint (Optional)"))
+            addView(bpSpinner)
         }
-        AlertDialog.Builder(this).setTitle(R.string.standalone_new_project).setView(box)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val raw = nameIn.text.toString().trim().replace(Regex("[^A-Za-z0-9_.-]+"), "-").trim('-').take(60)
-                if (raw.isEmpty()) {
-                    Toast.makeText(this, R.string.standalone_name_required, Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val dir = File(AutonomyRuntimeHolder.projectsRoot(this), raw).apply { mkdirs() }
-                // Initialize both V2 state (backward compatibility) and autonomous state
-                runCatching {
-                    val legacy = Project(ProjectStore(dir, raw))
-                    if (!legacy.store.exists()) legacy.installTemplates()
-                }
-                val cfg = AutonomyRuntimeHolder.configStore(this).load()
-                AutonomyRuntimeHolder.projectStore(this, raw).update {
-                    it.copy(autonomyPolicy = cfg.defaultPolicy, managerModelProfileId = cfg.defaultManagerProfileId)
-                }
-                openWorkspace(raw)
-            }.setNegativeButton(android.R.string.cancel, null).show()
+        Ui5.sheetDialog(this, getString(R.string.standalone_new_project), box, "Create Project", {
+            val raw = nameIn.text.toString().trim().replace(Regex("[^A-Za-z0-9_.-]+"), "-").trim('-').take(60)
+            if (raw.isEmpty()) {
+                Toast.makeText(this, R.string.standalone_name_required, Toast.LENGTH_SHORT).show()
+                return@sheetDialog
+            }
+            val bp = ProjectBlueprints.ALL[bpSpinner.selectedItemPosition]
+            val dir = File(AutonomyRuntimeHolder.projectsRoot(this), raw).apply { mkdirs() }
+            runCatching {
+                val legacy = Project(ProjectStore(dir, raw))
+                if (!legacy.store.exists()) legacy.installTemplates()
+            }
+            val cfg = AutonomyRuntimeHolder.configStore(this).load()
+            AutonomyRuntimeHolder.projectStore(this, raw).update {
+                it.copy(
+                    autonomyPolicy = cfg.defaultPolicy,
+                    managerModelProfileId = cfg.defaultManagerProfileId,
+                    projectInstructions = bp.projectInstructions,
+                )
+            }
+            openWorkspace(raw)
+        }, "Cancel")
     }
 
     private fun homePage() {

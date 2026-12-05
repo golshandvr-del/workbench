@@ -486,6 +486,32 @@ class AutonomyPlatformTest {
         assertEquals("val v = 1\n", backend.readFile(git.mainFilesDir, "main.kt"))
     }
 
+    @Test
+    fun `project health audit, diff against commit, and starter blueprints work accurately`() {
+        assertTrue(ProjectBlueprints.ALL.size >= 4)
+        val projDir = tmp.newFolder("health-proj")
+        val backend = AndroidLocalExecutionBackend()
+        val git = LocalGitManager(projDir, backend)
+        backend.writeFile(git.mainFilesDir, "src/App.kt", "fun main() { println(\"v1\") }\n")
+        val c1 = git.recordLocalCommit("aiwb/main", "initial")
+
+        backend.writeFile(git.mainFilesDir, "src/App.kt", "fun main() { println(\"v2\") }\n")
+        val diff = git.diffAgainstCommit(c1.sha)
+        assertTrue(diff.contains("-fun main() { println(\"v1\") }"))
+        assertTrue(diff.contains("+fun main() { println(\"v2\") }"))
+
+        val st = ProjectAutonomousState(
+            projectId = "health-proj",
+            spec = ProjectSpec(title = "Health", summary = "Test", approved = true),
+            tasks = listOf(AutonomousTask("T1", "Build", "d", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.ACCEPTED)),
+            commits = listOf(c1),
+        )
+        val report = ProjectHealthAudit.analyze(st, git.mainFilesDir, backend)
+        assertEquals(100, report.score)
+        assertEquals("HEALTHY", report.grade)
+        assertTrue(report.syntaxOk)
+    }
+
     private fun openAiContent(content: String): String = StrictJson.stringify(
         linkedMapOf<String, Any?>(
             "choices" to listOf(linkedMapOf("message" to linkedMapOf("role" to "assistant", "content" to content), "finish_reason" to "stop")),
