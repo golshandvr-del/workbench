@@ -1,5 +1,18 @@
 # AI Workbench Mobile — Changelog
 
+## [4.0.0] - 2026-12-05
+
+### Autonomous, Local-First, Multi-Agent Android Development Platform (ADR-010)
+- **Phone-first, local-first architecture:** Android is now an independent multi-agent development host without requiring a desktop computer, OpenHands server, or Cloudflare account. Existing Standalone (`state.json`), `aiwb-bundle.v1`, Mission Map, and Desktop Companion remain preserved.
+- **Multi-provider LLM Gateway (`autonomy/LlmGateway.kt`):** Separate **Provider Connections** (OpenAI-compatible, Anthropic, Gemini) and **Model Profiles**, SSE streaming, connection tests, model discovery, retry/backoff, error classification, and token/cost accounting.
+- **Android Keystore credential security (`AndroidSecretVault.kt`, `autonomy/SecretVault.kt`):** Provider API keys are encrypted at rest with AES-256-GCM in Android Keystore, never stored in project JSON, never logged (`LogRedactor`), and never exposed to workers.
+- **AI Project Manager & DAG Orchestrator (`autonomy/ProjectManagerEngine.kt`, `TaskScheduler.kt`):** Persistent Project Manager chat with intelligent requirement clarification, structured `ProjectSpec` + Markdown artifacts (`PROJECT_SPEC.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `TASKS.md`, `CHANGELOG.md`), explicit specification approval gate, dependency-aware DAG planning, bounded parallel execution, retry limits, circuit breaker, and stale-attempt revision guards.
+- **Worker Runtime & Skill Registry (`autonomy/WorkerRuntime.kt`, `WorkspaceRegistry.kt`):** 6 reusable default Agent Templates (Software Architect, Developer, Debugger, Code Reviewer, QA / Tester, Documentation Writer), configurable Skill Registry, compact `TaskBrief` generation, real multi-turn tool calling, real cancellation, and structured `ExecutionEvent`s.
+- **Real Local Android Execution & Git Isolation (`autonomy/ExecutionBackend.kt`, `LocalGitManager.kt`, `PermissionEngine.kt`, `QualityGate.kt`):** Modular `ExecutionBackend` interface (`ANDROID_LOCAL` + future remote sandbox extensibility), real sandboxed file ops with path-traversal protection, built-in Android validators (`check-syntax`, `validate-json`, `validate-xml`, `check-files`, `grep`, `wc`, `tree`), allowlisted process execution with honest `UNSUPPORTED_ON_DEVICE` reporting, per-task isolated workspaces, SHA-256 conflict detection, atomic backup/restore/rollback, evidence-based Quality Gate, and deterministic Autonomy Policies (`MANUAL` / `SUPERVISED` / `AUTONOMOUS`).
+- **Phone-first UI & Foreground Execution:** `ProjectWorkspaceActivity` (PM Chat · AI Team · Files & Git · Events), `ProvidersSettingsActivity`, `LibraryActivity`, `AutonomyForegroundService`, and crash/restart recovery (`recoverInterruptedTasks`).
+- **Bug fix:** Fixed unescaped apostrophes in `res/values/strings.xml` (`clock_skew`) that previously broke `mergeDebugResources`.
+- **Tests:** Added `AutonomyPlatformTest` covering API adapters, streaming, retries, secret redaction, permission boundaries, local execution, Git isolation/conflicts/backups, crash recovery, and the full mandatory 21-step end-to-end acceptance scenario.
+
 ## [3.1.0] - 2026-10-22
 
 ### Mission Map on the phone (Roadmap 6.1.0)

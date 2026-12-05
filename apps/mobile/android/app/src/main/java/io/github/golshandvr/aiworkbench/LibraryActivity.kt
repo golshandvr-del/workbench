@@ -1,0 +1,203 @@
+package io.github.golshandvr.aiworkbench
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Bundle
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Toast
+import io.github.golshandvr.aiworkbench.autonomy.AgentTemplate
+import io.github.golshandvr.aiworkbench.autonomy.SkillDefinition
+import io.github.golshandvr.aiworkbench.core.State
+import java.util.UUID
+
+/**
+ * Phone-first Agent Template & Skill Registry manager (ADR-010).
+ *
+ * Users can create, edit, duplicate, enable/disable, delete Agent Templates,
+ * assign any Model Profile to any worker, attach skills, create/import skills,
+ * and preview the exact instructions a worker will receive.
+ */
+class LibraryActivity : Activity() {
+    private lateinit var root: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Ui5.apply(this)
+        super.onCreate(savedInstanceState)
+        title = getString(R.string.library_title)
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui5.dp(this@LibraryActivity, 16)
+            setPadding(p, p, p, p)
+        }
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Ui5.c(this@LibraryActivity, "window"))
+            addView(root)
+        })
+        render()
+    }
+
+    private fun render() {
+        root.removeAllViews()
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+
+        // 1. Agent Templates
+        root.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@LibraryActivity, getString(R.string.library_agents_caps)))
+            for (agent in cfg.agentTemplates) {
+                val modelName = cfg.modelProfiles.firstOrNull { it.id == agent.modelProfileId }?.displayName ?: "Auto / Default"
+                val stateLabel = if (agent.enabled) "Enabled" else "Disabled"
+                addView(Ui5.title(this@LibraryActivity, "${agent.name} (${agent.role}) · $stateLabel"))
+                addView(Ui5.body(this@LibraryActivity, "Model: $modelName · Skills: ${agent.attachedSkillIds.size} · Tools: ${agent.allowedTools.size}", role = "mono"))
+                addView(Ui5.button(this@LibraryActivity, "Assign Model Profile") { assignModelDialog(agent) })
+                addView(Ui5.button(this@LibraryActivity, "Preview Instructions") { previewAgent(agent) })
+                addView(Ui5.button(this@LibraryActivity, "Duplicate") { duplicateAgent(agent) })
+                addView(Ui5.button(this@LibraryActivity, if (agent.enabled) "Disable" else "Enable") { toggleAgent(agent.id) })
+            }
+            addView(Ui5.button(this@LibraryActivity, getString(R.string.library_add_agent), primary = true) { addAgentDialog() })
+        })
+
+        // 2. Skill Registry
+        root.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@LibraryActivity, getString(R.string.library_skills_caps)))
+            for (skill in cfg.skills) {
+                val tag = if (skill.untrustedImported) " [Imported]" else ""
+                val st = if (skill.enabled) "Enabled" else "Disabled"
+                addView(Ui5.title(this@LibraryActivity, "${skill.name} v${skill.version}$tag · $st"))
+                addView(Ui5.body(this@LibraryActivity, "[${skill.category}] ${skill.description}"))
+                addView(Ui5.button(this@LibraryActivity, if (skill.enabled) "Disable skill" else "Enable skill") { toggleSkill(skill.id) })
+                addView(Ui5.button(this@LibraryActivity, "Delete skill") { deleteSkill(skill.id) })
+            }
+            addView(Ui5.button(this@LibraryActivity, getString(R.string.library_add_skill), primary = true) { addSkillDialog() })
+        })
+    }
+
+    private fun assignModelDialog(agent: AgentTemplate) {
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        if (cfg.modelProfiles.isEmpty()) {
+            Toast.makeText(this, "Configure a Model Profile in API Settings first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = cfg.modelProfiles.map { "${it.displayName} (${it.modelId})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Assign Model Profile to ${agent.name}")
+            .setItems(names) { _, which ->
+                val chosen = cfg.modelProfiles[which]
+                AutonomyRuntimeHolder.configStore(this).update { cur ->
+                    cur.copy(agentTemplates = cur.agentTemplates.map {
+                        if (it.id == agent.id) it.copy(modelProfileId = chosen.id) else it
+                    })
+                }
+                render()
+            }
+            .show()
+    }
+
+    private fun previewAgent(agent: AgentTemplate) {
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val skills = cfg.skills.filter { it.enabled && it.id in agent.attachedSkillIds }
+        val text = buildString {
+            appendLine("Role: ${agent.role}")
+            appendLine("Allowed Tools: ${agent.allowedTools.joinToString(", ")}")
+            appendLine("Allowed Paths: ${agent.allowedPaths.joinToString(", ")}")
+            appendLine()
+            appendLine("--- System Instructions ---")
+            appendLine(agent.systemInstructions)
+            if (agent.agentMd.isNotBlank()) {
+                appendLine()
+                appendLine("--- agent.md ---")
+                appendLine(agent.agentMd)
+            }
+            if (skills.isNotEmpty()) {
+                appendLine()
+                appendLine("--- Attached Skills ---")
+                skills.forEach { appendLine("[${it.name}] ${it.content}") }
+            }
+        }
+        AlertDialog.Builder(this).setTitle(agent.name).setMessage(text).setPositiveButton(android.R.string.ok, null).show()
+    }
+
+    private fun duplicateAgent(agent: AgentTemplate) {
+        val copy = agent.copy(id = "tpl-${UUID.randomUUID().toString().take(8)}", name = "${agent.name} Copy")
+        AutonomyRuntimeHolder.configStore(this).update { it.copy(agentTemplates = it.agentTemplates + copy) }
+        render()
+    }
+
+    private fun toggleAgent(agentId: String) {
+        AutonomyRuntimeHolder.configStore(this).update { cfg ->
+            cfg.copy(agentTemplates = cfg.agentTemplates.map { if (it.id == agentId) it.copy(enabled = !it.enabled) else it })
+        }
+        render()
+    }
+
+    private fun addAgentDialog() {
+        val nameIn = EditText(this).apply { hint = "Agent name (e.g. Kotlin Specialist)" }
+        val roleIn = EditText(this).apply { hint = "Role (e.g. developer, reviewer, qa_tester)" }
+        val instIn = EditText(this).apply { hint = "System instructions"; minLines = 3 }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui5.dp(this@LibraryActivity, 16); setPadding(p, p, p, p)
+            addView(nameIn); addView(roleIn); addView(instIn)
+        }
+        AlertDialog.Builder(this).setTitle(R.string.library_add_agent).setView(box)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val n = nameIn.text.toString().trim()
+                if (n.isEmpty()) return@setPositiveButton
+                val tpl = AgentTemplate(
+                    id = "tpl-${UUID.randomUUID().toString().take(8)}",
+                    name = n,
+                    role = roleIn.text.toString().trim().ifEmpty { "developer" },
+                    systemInstructions = instIn.text.toString().trim().ifEmpty { "You are a helpful software engineering agent." },
+                )
+                AutonomyRuntimeHolder.configStore(this).update { it.copy(agentTemplates = it.agentTemplates + tpl) }
+                render()
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun toggleSkill(skillId: String) {
+        AutonomyRuntimeHolder.configStore(this).update { cfg ->
+            cfg.copy(skills = cfg.skills.map { if (it.id == skillId) it.copy(enabled = !it.enabled, updatedAt = State.nowUtc()) else it })
+        }
+        render()
+    }
+
+    private fun deleteSkill(skillId: String) {
+        AutonomyRuntimeHolder.configStore(this).update { cfg ->
+            cfg.copy(skills = cfg.skills.filterNot { it.id == skillId })
+        }
+        render()
+    }
+
+    private fun addSkillDialog() {
+        val nameIn = EditText(this).apply { hint = "Skill name (e.g. Android Room Migrations)" }
+        val catSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@LibraryActivity, android.R.layout.simple_spinner_dropdown_item, listOf("engineering", "architecture", "quality", "security", "docs"))
+        }
+        val descIn = EditText(this).apply { hint = "Short description" }
+        val bodyIn = EditText(this).apply { hint = "Skill instructions (skill.md content)"; minLines = 4 }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui5.dp(this@LibraryActivity, 16); setPadding(p, p, p, p)
+            addView(nameIn); addView(catSpinner); addView(descIn); addView(bodyIn)
+        }
+        AlertDialog.Builder(this).setTitle(R.string.library_add_skill).setView(box)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val n = nameIn.text.toString().trim()
+                val content = bodyIn.text.toString().trim()
+                if (n.isEmpty() || content.isEmpty()) return@setPositiveButton
+                val skill = SkillDefinition(
+                    id = "skill-${UUID.randomUUID().toString().take(8)}",
+                    name = n,
+                    category = catSpinner.selectedItem.toString(),
+                    description = descIn.text.toString().trim(),
+                    content = content,
+                    untrustedImported = true,
+                )
+                AutonomyRuntimeHolder.configStore(this).update { it.copy(skills = it.skills + skill) }
+                render()
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+}

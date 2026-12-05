@@ -1,19 +1,26 @@
 package io.github.golshandvr.aiworkbench
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.graphics.Typeface
+import android.text.InputType
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
+import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
+import io.github.golshandvr.aiworkbench.core.Project
+import io.github.golshandvr.aiworkbench.core.ProjectStore
 import io.github.golshandvr.aiworkbench.core.Shell5
 import io.github.golshandvr.aiworkbench.core.Tokens5
 import java.io.File
@@ -23,12 +30,12 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * The 5.x shell of AI Workbench Mobile (roadmap 6.0.0 / mobile 3.0.0).
+ * Main phone-first shell of AI Workbench Mobile 4.0.0 (ADR-010).
  *
- * A bottom bar with the five destinations of the desktop rail — Home · Projects · Agents · History · Settings —
- * in the Midnight (default) or Daylight theme from the shared tokens. Home continues the last project,
- * Projects opens Standalone mode, Agents opens the desktop Companion, History lists the published releases,
- * Settings holds the theme switch and the exact build provenance (version, versionCode, commit SHA, ref, channel).
+ * Preserves the five shared Workbench destinations — Home · Projects · Agents · History · Settings —
+ * in Midnight/Daylight tokens while elevating the phone into an autonomous, local-first,
+ * multi-agent AI software development platform. Legacy Standalone & Desktop Companion remain
+ * fully accessible.
  */
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -44,8 +51,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
         super.onCreate(savedInstanceState)
-        val labels = listOf(R.string.tab_home, R.string.tab_projects, R.string.tab_agents, R.string.tab_history,
-            R.string.tab_settings).map(::getString)
+        val labels = listOf(
+            R.string.tab_home,
+            R.string.tab_projects,
+            R.string.tab_agents,
+            R.string.tab_history,
+            R.string.tab_settings,
+        ).map(::getString)
         page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = Ui5.dp(this@MainActivity, 16)
@@ -67,7 +79,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (Shell5.tab(Ui5.tab(this)) == "home") show("home")  // the last project may have changed
+        val cur = Shell5.tab(Ui5.tab(this))
+        if (cur in setOf("home", "projects", "agents", "settings")) show(cur)
     }
 
     // ---------------------------------------------------------------- pages
@@ -103,8 +116,19 @@ class MainActivity : Activity() {
         page.addView(Ui5.card(this).apply { addView(Ui5.caps(this@MainActivity, caps)); build() })
     }
 
+    private fun allProjectIds(): List<String> = File(filesDir, "projects").listFiles().orEmpty()
+        .filter { it.isDirectory && (File(it, "autonomy_state.json").isFile || File(it, "state.json").isFile) }
+        .map { it.name }.sorted()
+
     private fun lastProject(): String? = File(filesDir, "projects").listFiles().orEmpty()
-        .filter { File(it, "state.json").isFile }.maxByOrNull { File(it, "state.json").lastModified() }?.name
+        .filter { it.isDirectory && (File(it, "autonomy_state.json").isFile || File(it, "state.json").isFile) }
+        .maxByOrNull { maxOf(File(it, "autonomy_state.json").lastModified(), File(it, "state.json").lastModified()) }?.name
+
+    private fun openWorkspace(projectId: String) {
+        startActivity(Intent(this, ProjectWorkspaceActivity::class.java).apply {
+            putExtra(ProjectWorkspaceActivity.EXTRA_PROJECT_ID, projectId)
+        })
+    }
 
     private fun openStandalone(project: String? = null) {
         startActivity(Intent(this, StandaloneActivity::class.java).apply {
@@ -112,41 +136,111 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun createAutonomousProjectDialog() {
+        val nameIn = EditText(this).apply { hint = getString(R.string.standalone_project_name); inputType = InputType.TYPE_CLASS_TEXT }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui5.dp(this@MainActivity, 16); setPadding(p, p, p, p)
+            addView(nameIn)
+        }
+        AlertDialog.Builder(this).setTitle(R.string.standalone_new_project).setView(box)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val raw = nameIn.text.toString().trim().replace(Regex("[^A-Za-z0-9_.-]+"), "-").trim('-').take(60)
+                if (raw.isEmpty()) {
+                    Toast.makeText(this, R.string.standalone_name_required, Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val dir = File(AutonomyRuntimeHolder.projectsRoot(this), raw).apply { mkdirs() }
+                // Initialize both V2 state (backward compatibility) and autonomous state
+                runCatching {
+                    val legacy = Project(ProjectStore(dir, raw))
+                    if (!legacy.store.exists()) legacy.installTemplates()
+                }
+                val cfg = AutonomyRuntimeHolder.configStore(this).load()
+                AutonomyRuntimeHolder.projectStore(this, raw).update {
+                    it.copy(autonomyPolicy = cfg.defaultPolicy, managerModelProfileId = cfg.defaultManagerProfileId)
+                }
+                openWorkspace(raw)
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
     private fun homePage() {
         val last = lastProject()
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
         card(getString(R.string.home_caps)) {
             addView(Ui5.body(this@MainActivity, getString(R.string.home_lead)))
+            addView(Ui5.body(
+                this@MainActivity,
+                "APIs: ${cfg.providers.size} · Models: ${cfg.modelProfiles.size} · Workers: ${cfg.agentTemplates.count { it.enabled }} · Mode: ${cfg.defaultPolicy.level.wire.uppercase()}",
+                role = "mono",
+            ))
             if (last != null) {
+                val st = AutonomyRuntimeHolder.projectStore(this@MainActivity, last).load()
+                val activeCount = st.tasks.count { it.status.isActive() }
+                val doneCount = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+                val pendingApr = st.approvals.count { it.status == ApprovalStatus.PENDING }
                 addView(Ui5.title(this@MainActivity, getString(R.string.home_recent, last)))
-                addView(Ui5.button(this@MainActivity, getString(R.string.home_continue, last), primary = true) { openStandalone(last) })
-            } else {
-                addView(Ui5.button(this@MainActivity, getString(R.string.standalone_open), primary = true) { openStandalone() })
+                addView(Ui5.body(this@MainActivity, "Tasks: $doneCount/${st.tasks.size} accepted · Active: $activeCount · Pending approvals: $pendingApr"))
+                addView(Ui5.button(this@MainActivity, getString(R.string.home_continue, last), primary = true) { openWorkspace(last) })
             }
+            addView(Ui5.button(this@MainActivity, getString(R.string.standalone_new_project), primary = last == null) { createAutonomousProjectDialog() })
+            if (cfg.providers.isEmpty()) {
+                addView(Ui5.button(this@MainActivity, getString(R.string.providers_open)) {
+                    startActivity(Intent(this@MainActivity, ProvidersSettingsActivity::class.java))
+                })
+            }
+        }
+    }
+
+    private fun projectsPage() {
+        card(getString(R.string.projects_caps)) {
+            val ids = allProjectIds()
+            if (ids.isEmpty()) addView(Ui5.body(this@MainActivity, getString(R.string.standalone_no_projects)))
+            for (id in ids) {
+                val st = AutonomyRuntimeHolder.projectStore(this@MainActivity, id).load()
+                val summary = "${id} · ${st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }}/${st.tasks.size} tasks"
+                addView(Ui5.button(this@MainActivity, summary) { openWorkspace(id) })
+            }
+            addView(Ui5.button(this@MainActivity, getString(R.string.standalone_new_project), primary = true) { createAutonomousProjectDialog() })
+            addView(Ui5.button(this@MainActivity, getString(R.string.projects_manage)) { openStandalone() })
+        }
+    }
+
+    private fun agentsPage() {
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        card("AI Team & Skill Library") {
+            addView(Ui5.body(this@MainActivity, "Configure autonomous worker templates, assign Model Profiles, and manage reusable skills."))
+            addView(Ui5.body(
+                this@MainActivity,
+                "Templates: ${cfg.agentTemplates.size} (${cfg.agentTemplates.count { it.enabled }} enabled) · Skills: ${cfg.skills.size}",
+                role = "mono",
+            ))
+            addView(Ui5.button(this@MainActivity, getString(R.string.library_open), primary = true) {
+                startActivity(Intent(this@MainActivity, LibraryActivity::class.java))
+            })
+        }
+        card(getString(R.string.agents_caps)) {
+            addView(Ui5.body(this@MainActivity, getString(R.string.agents_lead)))
             addView(Ui5.button(this@MainActivity, getString(R.string.companion_open)) {
                 startActivity(Intent(this@MainActivity, CompanionActivity::class.java))
             })
         }
     }
 
-    private fun projectsPage() {
-        card(getString(R.string.projects_caps)) {
-            val ids = File(filesDir, "projects").listFiles().orEmpty().filter { File(it, "state.json").isFile }.map { it.name }.sorted()
-            if (ids.isEmpty()) addView(Ui5.body(this@MainActivity, getString(R.string.standalone_no_projects)))
-            for (id in ids) addView(Ui5.button(this@MainActivity, id) { openStandalone(id) })
-            addView(Ui5.button(this@MainActivity, getString(R.string.projects_manage), primary = true) { openStandalone() })
-        }
-    }
-
-    private fun agentsPage() {
-        card(getString(R.string.agents_caps)) {
-            addView(Ui5.body(this@MainActivity, getString(R.string.agents_lead)))
-            addView(Ui5.button(this@MainActivity, getString(R.string.companion_open), primary = true) {
-                startActivity(Intent(this@MainActivity, CompanionActivity::class.java))
-            })
-        }
-    }
-
     private fun historyPage() {
+        val last = lastProject()
+        if (last != null) {
+            val st = AutonomyRuntimeHolder.projectStore(this, last).load()
+            card("Recent Activity — $last") {
+                if (st.events.isEmpty()) {
+                    addView(Ui5.body(this@MainActivity, "No autonomous events yet."))
+                } else {
+                    for (ev in st.events.reversed().take(8)) {
+                        addView(Ui5.body(this@MainActivity, "[${ev.type}] ${ev.message}", role = "mono"))
+                    }
+                }
+            }
+        }
         card(getString(R.string.history_caps)) {
             addView(Ui5.body(this@MainActivity, getString(R.string.history_lead)))
             checkButton = Ui5.button(this@MainActivity, getString(R.string.check_updates), primary = true) { checkReleases() }
@@ -161,9 +255,18 @@ class MainActivity : Activity() {
     private fun settingsPage() {
         val theme = Ui5.theme(this)
         fun name(t: String) = getString(if (t == Tokens5.DAYLIGHT) R.string.theme_daylight else R.string.theme_midnight)
+        card(getString(R.string.providers_caps)) {
+            addView(Ui5.body(this@MainActivity, "Configure OpenAI-compatible, Anthropic, or Gemini providers, Model Profiles, and autonomy permissions."))
+            addView(Ui5.button(this@MainActivity, getString(R.string.providers_open), primary = true) {
+                startActivity(Intent(this@MainActivity, ProvidersSettingsActivity::class.java))
+            })
+            addView(Ui5.button(this@MainActivity, getString(R.string.library_open)) {
+                startActivity(Intent(this@MainActivity, LibraryActivity::class.java))
+            })
+        }
         card(getString(R.string.settings_appearance)) {
             addView(Ui5.title(this@MainActivity, getString(R.string.theme_current, name(theme))))
-            addView(Ui5.button(this@MainActivity, getString(R.string.theme_switch, name(Shell5.toggled(theme))), primary = true) {
+            addView(Ui5.button(this@MainActivity, getString(R.string.theme_switch, name(Shell5.toggled(theme)))) {
                 Ui5.setTheme(this@MainActivity, Shell5.toggled(theme))
                 recreate()
             })
@@ -258,30 +361,34 @@ class MainActivity : Activity() {
 
     private fun openUrl(url: String) {
         if (!ReleaseInfo.isTrustedReleaseUrl(url)) {
-            toast(getString(R.string.untrusted_link))
+            Toast.makeText(this, R.string.untrusted_link, Toast.LENGTH_LONG).show()
             return
         }
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (e: ActivityNotFoundException) {
-            toast(getString(R.string.no_browser))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_browser, Toast.LENGTH_LONG).show()
         }
-    }
-
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-
-    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (out.size() < limit) {
-            val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
-            if (n < 0) break
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
     }
 
     companion object {
-        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+        private const val MAX_RESPONSE_BYTES = 1_048_576
+        private fun formatBytes(bytes: Long): String = when {
+            bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
+            bytes >= 1_024 -> "%.0f KB".format(bytes / 1_024.0)
+            else -> "$bytes B"
+        }
+        private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (total < limit) {
+                val n = read(buf, 0, minOf(buf.size, limit - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            return out.toByteArray()
+        }
     }
 }

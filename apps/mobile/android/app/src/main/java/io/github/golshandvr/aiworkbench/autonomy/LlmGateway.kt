@@ -1,0 +1,624 @@
+package io.github.golshandvr.aiworkbench.autonomy
+
+import io.github.golshandvr.aiworkbench.core.Json
+import io.github.golshandvr.aiworkbench.core.Obj
+import io.github.golshandvr.aiworkbench.core.State
+import io.github.golshandvr.aiworkbench.core.StrictJson
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.util.UUID
+
+/**
+ * Multi-provider LLM Gateway (ADR-010).
+ *
+ * Routes all model inference through a single gateway so workers never access raw
+ * credentials, tracks token usage & estimated costs, supports OpenAI-compatible,
+ * Anthropic, and Gemini API formats, parses SSE streaming where supported, and
+ * classifies/retries transient errors without corrupting project state.
+ */
+data class LlmMessage(
+    val role: String, // system | user | assistant | tool
+    val content: String,
+    val toolCallId: String? = null,
+    val toolName: String? = null,
+    val toolCalls: List<LlmToolCall> = emptyList(),
+)
+
+data class LlmToolSpec(
+    val name: String,
+    val description: String,
+    val parametersSchema: Obj,
+)
+
+data class LlmToolCall(
+    val id: String,
+    val name: String,
+    val argumentsJson: String,
+) {
+    fun argumentsObj(): Obj = try {
+        Json.parseObj(argumentsJson.ifBlank { "{}" })
+    } catch (_: Exception) {
+        LinkedHashMap()
+    }
+}
+
+data class LlmRequest(
+    val projectId: String,
+    val taskId: String = "",
+    val agentId: String = "",
+    val attemptId: String = "",
+    val messages: List<LlmMessage>,
+    val tools: List<LlmToolSpec> = emptyList(),
+    val jsonMode: Boolean = false,
+    val stream: Boolean = false,
+    val maxTokensOverride: Int? = null,
+)
+
+data class LlmResponse(
+    val content: String,
+    val toolCalls: List<LlmToolCall> = emptyList(),
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val finishReason: String = "stop",
+    val latencyMs: Long = 0L,
+    val usageRecord: UsageRecord? = null,
+)
+
+enum class LlmErrorKind {
+    AUTH_FAILED,
+    RATE_LIMITED,
+    TIMEOUT,
+    CONTEXT_LENGTH,
+    PROVIDER_OUTAGE,
+    NETWORK_ERROR,
+    INVALID_RESPONSE,
+    CONFIGURATION_ERROR,
+}
+
+class LlmException(
+    val kind: LlmErrorKind,
+    message: String,
+    val httpCode: Int = 0,
+    val retryable: Boolean = false,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+data class HttpRequestSpec(
+    val method: String = "POST",
+    val url: String,
+    val headers: Map<String, String>,
+    val body: String? = null,
+    val connectTimeoutMs: Int = 20_000,
+    val readTimeoutMs: Int = 90_000,
+    val stream: Boolean = false,
+)
+
+data class HttpResponseData(
+    val statusCode: Int,
+    val body: String,
+    val streamLines: List<String> = emptyList(),
+)
+
+interface HttpTransport {
+    fun execute(req: HttpRequestSpec, onStreamLine: ((String) -> Unit)? = null): HttpResponseData
+}
+
+class UrlConnectionHttpTransport : HttpTransport {
+    override fun execute(req: HttpRequestSpec, onStreamLine: ((String) -> Unit)?): HttpResponseData {
+        val conn = (URL(req.url).openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = req.method
+            conn.connectTimeout = req.connectTimeoutMs
+            conn.readTimeout = req.readTimeoutMs
+            conn.instanceFollowRedirects = false
+            for ((k, v) in req.headers) conn.setRequestProperty(k, v)
+            if (req.body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(req.body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            if (req.stream && code in 200..299 && stream != null) {
+                val lines = ArrayList<String>()
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    var line: String? = reader.readLine()
+                    while (line != null) {
+                        lines.add(line)
+                        onStreamLine?.invoke(line)
+                        line = reader.readLine()
+                    }
+                }
+                return HttpResponseData(code, lines.joinToString("\n"), lines)
+            }
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            return HttpResponseData(code, body)
+        } catch (e: SocketTimeoutException) {
+            throw LlmException(LlmErrorKind.TIMEOUT, "Request timed out: ${e.message}", retryable = true, cause = e)
+        } catch (e: IOException) {
+            throw LlmException(LlmErrorKind.NETWORK_ERROR, "Network error: ${e.message}", retryable = true, cause = e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+interface ProviderAdapter {
+    fun buildRequest(provider: ProviderConnection, profile: ModelProfile, apiKey: String, req: LlmRequest): HttpRequestSpec
+    fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse
+    fun buildTestRequest(provider: ProviderConnection, apiKey: String): HttpRequestSpec
+}
+
+class OpenAiCompatibleAdapter : ProviderAdapter {
+    private fun endpoint(baseUrl: String, suffix: String): String {
+        val b = baseUrl.trim().trimEnd('/')
+        return if (b.endsWith(suffix)) b else "$b$suffix"
+    }
+
+    override fun buildRequest(provider: ProviderConnection, profile: ModelProfile, apiKey: String, req: LlmRequest): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = if (req.stream && provider.capabilities.streaming) "text/event-stream" else "application/json"
+        if (apiKey.isNotBlank()) headers["Authorization"] = "Bearer $apiKey"
+        headers.putAll(provider.customHeaders)
+
+        val msgs = req.messages.map { m ->
+            val obj: Obj = linkedMapOf("role" to m.role, "content" to m.content)
+            if (m.toolCallId != null) obj["tool_call_id"] = m.toolCallId
+            if (m.toolName != null) obj["name"] = m.toolName
+            if (m.toolCalls.isNotEmpty()) {
+                obj["tool_calls"] = m.toolCalls.map { tc ->
+                    linkedMapOf<String, Any?>(
+                        "id" to tc.id,
+                        "type" to "function",
+                        "function" to linkedMapOf("name" to tc.name, "arguments" to tc.argumentsJson),
+                    )
+                }
+            }
+            obj
+        }
+
+        val payload: Obj = linkedMapOf(
+            "model" to profile.modelId,
+            "messages" to msgs,
+            "temperature" to profile.temperature,
+            "max_tokens" to (req.maxTokensOverride ?: profile.maxTokens).toLong(),
+            "stream" to (req.stream && provider.capabilities.streaming && profile.capabilities.streaming),
+        )
+        if (req.tools.isNotEmpty() && provider.capabilities.toolCalling && profile.capabilities.toolCalling) {
+            payload["tools"] = req.tools.map { t ->
+                linkedMapOf<String, Any?>(
+                    "type" to "function",
+                    "function" to linkedMapOf(
+                        "name" to t.name,
+                        "description" to t.description,
+                        "parameters" to t.parametersSchema,
+                    ),
+                )
+            }
+            payload["tool_choice"] = "auto"
+        }
+        if (req.jsonMode && provider.capabilities.structuredJson && profile.capabilities.structuredJson && req.tools.isEmpty()) {
+            payload["response_format"] = linkedMapOf("type" to "json_object")
+        }
+
+        return HttpRequestSpec(
+            method = "POST",
+            url = endpoint(provider.baseUrl, "/chat/completions"),
+            headers = headers,
+            body = StrictJson.stringify(payload),
+            stream = payload["stream"] == true,
+        )
+    }
+
+    override fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse {
+        if (streaming && resp.streamLines.isNotEmpty()) {
+            val contentBuf = StringBuilder()
+            val toolArgsByIdx = LinkedHashMap<Int, Triple<String, String, StringBuilder>>()
+            var finish = "stop"
+            var inTok = 0
+            var outTok = 0
+            for (raw in resp.streamLines) {
+                val line = raw.trim()
+                if (!line.startsWith("data:")) continue
+                val data = line.removePrefix("data:").trim()
+                if (data == "[DONE]" || data.isEmpty()) continue
+                val chunk = try { Json.parseObj(data) } catch (_: Exception) { continue }
+                val usage = Json.obj(chunk["usage"])
+                if (usage.isNotEmpty()) {
+                    inTok = Json.int(usage["prompt_tokens"])
+                    outTok = Json.int(usage["completion_tokens"])
+                }
+                val choice = Json.list(chunk["choices"]).firstOrNull()?.let { Json.obj(it) } ?: continue
+                Json.str(choice["finish_reason"]).takeIf { it.isNotEmpty() }?.let { finish = it }
+                val delta = Json.obj(choice["delta"])
+                contentBuf.append(Json.str(delta["content"]))
+                for (tcRaw in Json.list(delta["tool_calls"])) {
+                    val tc = Json.obj(tcRaw)
+                    val idx = Json.int(tc["index"])
+                    val fn = Json.obj(tc["function"])
+                    val existing = toolArgsByIdx[idx]
+                    val id = Json.str(tc["id"]).ifEmpty { existing?.first ?: "call_$idx" }
+                    val name = Json.str(fn["name"]).ifEmpty { existing?.second ?: "" }
+                    val sb = existing?.third ?: StringBuilder()
+                    sb.append(Json.str(fn["arguments"]))
+                    toolArgsByIdx[idx] = Triple(id, name, sb)
+                }
+            }
+            val calls = toolArgsByIdx.values.filter { it.second.isNotEmpty() }.map {
+                LlmToolCall(it.first, it.second, it.third.toString())
+            }
+            return LlmResponse(contentBuf.toString(), calls, inTok, outTok, finish)
+        }
+
+        val obj = try { Json.parseObj(resp.body) } catch (e: Exception) {
+            throw LlmException(LlmErrorKind.INVALID_RESPONSE, "Invalid JSON from provider: ${e.message}", resp.statusCode, cause = e)
+        }
+        val choices = Json.list(obj["choices"])
+        if (choices.isEmpty()) throw LlmException(LlmErrorKind.INVALID_RESPONSE, "Provider returned no choices", resp.statusCode)
+        val first = Json.obj(choices[0])
+        val msg = Json.obj(first["message"])
+        val content = Json.str(msg["content"])
+        val calls = Json.list(msg["tool_calls"]).map { raw ->
+            val tc = Json.obj(raw)
+            val fn = Json.obj(tc["function"])
+            LlmToolCall(
+                id = Json.str(tc["id"]).ifEmpty { "call_${UUID.randomUUID().toString().take(8)}" },
+                name = Json.str(fn["name"]),
+                argumentsJson = Json.str(fn["arguments"]),
+            )
+        }.filter { it.name.isNotEmpty() }
+        val usage = Json.obj(obj["usage"])
+        return LlmResponse(
+            content = content,
+            toolCalls = calls,
+            inputTokens = Json.int(usage["prompt_tokens"]),
+            outputTokens = Json.int(usage["completion_tokens"]),
+            finishReason = Json.str(first["finish_reason"]).ifEmpty { "stop" },
+        )
+    }
+
+    override fun buildTestRequest(provider: ProviderConnection, apiKey: String): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        headers["Accept"] = "application/json"
+        if (apiKey.isNotBlank()) headers["Authorization"] = "Bearer $apiKey"
+        headers.putAll(provider.customHeaders)
+        return HttpRequestSpec(
+            method = "GET",
+            url = endpoint(provider.baseUrl, "/models"),
+            headers = headers,
+            connectTimeoutMs = 12_000,
+            readTimeoutMs = 15_000,
+        )
+    }
+}
+
+class AnthropicAdapter : ProviderAdapter {
+    private fun endpoint(baseUrl: String): String {
+        val b = baseUrl.trim().trimEnd('/')
+        return if (b.endsWith("/messages")) b else "$b/messages"
+    }
+
+    override fun buildRequest(provider: ProviderConnection, profile: ModelProfile, apiKey: String, req: LlmRequest): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/json"
+        headers["x-api-key"] = apiKey
+        headers["anthropic-version"] = "2023-06-01"
+        headers.putAll(provider.customHeaders)
+
+        val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
+        val nonSystem = req.messages.filter { it.role != "system" }.map { m ->
+            val role = if (m.role == "tool") "user" else m.role
+            linkedMapOf<String, Any?>("role" to role, "content" to m.content)
+        }
+        val payload: Obj = linkedMapOf(
+            "model" to profile.modelId,
+            "max_tokens" to (req.maxTokensOverride ?: profile.maxTokens).toLong(),
+            "temperature" to profile.temperature,
+            "messages" to nonSystem,
+        )
+        if (systemText.isNotBlank()) payload["system"] = systemText
+        if (req.tools.isNotEmpty() && provider.capabilities.toolCalling) {
+            payload["tools"] = req.tools.map { t ->
+                linkedMapOf<String, Any?>(
+                    "name" to t.name,
+                    "description" to t.description,
+                    "input_schema" to t.parametersSchema,
+                )
+            }
+        }
+        return HttpRequestSpec("POST", endpoint(provider.baseUrl), headers, StrictJson.stringify(payload), stream = false)
+    }
+
+    override fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse {
+        val obj = try { Json.parseObj(resp.body) } catch (e: Exception) {
+            throw LlmException(LlmErrorKind.INVALID_RESPONSE, "Invalid Anthropic JSON: ${e.message}", resp.statusCode, cause = e)
+        }
+        val textParts = ArrayList<String>()
+        val calls = ArrayList<LlmToolCall>()
+        for (raw in Json.list(obj["content"])) {
+            val block = Json.obj(raw)
+            when (Json.str(block["type"])) {
+                "text" -> textParts.add(Json.str(block["text"]))
+                "tool_use" -> calls.add(
+                    LlmToolCall(
+                        id = Json.str(block["id"]).ifEmpty { "call_${UUID.randomUUID().toString().take(8)}" },
+                        name = Json.str(block["name"]),
+                        argumentsJson = StrictJson.stringify(block["input"] ?: linkedMapOf<String, Any?>()),
+                    ),
+                )
+            }
+        }
+        val usage = Json.obj(obj["usage"])
+        return LlmResponse(
+            content = textParts.joinToString("\n"),
+            toolCalls = calls,
+            inputTokens = Json.int(usage["input_tokens"]),
+            outputTokens = Json.int(usage["output_tokens"]),
+            finishReason = Json.str(obj["stop_reason"]).ifEmpty { "end_turn" },
+        )
+    }
+
+    override fun buildTestRequest(provider: ProviderConnection, apiKey: String): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        headers["x-api-key"] = apiKey
+        headers["anthropic-version"] = "2023-06-01"
+        headers.putAll(provider.customHeaders)
+        val b = provider.baseUrl.trim().trimEnd('/')
+        return HttpRequestSpec("GET", "$b/models", headers, connectTimeoutMs = 12_000, readTimeoutMs = 15_000)
+    }
+}
+
+class GeminiAdapter : ProviderAdapter {
+    override fun buildRequest(provider: ProviderConnection, profile: ModelProfile, apiKey: String, req: LlmRequest): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/json"
+        if (apiKey.isNotBlank()) headers["x-goog-api-key"] = apiKey
+        headers.putAll(provider.customHeaders)
+
+        val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
+        val contents = req.messages.filter { it.role != "system" }.map { m ->
+            val role = if (m.role == "assistant") "model" else "user"
+            linkedMapOf<String, Any?>("role" to role, "parts" to listOf(linkedMapOf("text" to m.content)))
+        }
+        val payload: Obj = linkedMapOf(
+            "contents" to contents,
+            "generationConfig" to linkedMapOf(
+                "temperature" to profile.temperature,
+                "maxOutputTokens" to (req.maxTokensOverride ?: profile.maxTokens).toLong(),
+            ),
+        )
+        if (systemText.isNotBlank()) {
+            payload["systemInstruction"] = linkedMapOf("parts" to listOf(linkedMapOf("text" to systemText)))
+        }
+        if (req.tools.isNotEmpty() && provider.capabilities.toolCalling) {
+            payload["tools"] = listOf(
+                linkedMapOf(
+                    "functionDeclarations" to req.tools.map { t ->
+                        linkedMapOf<String, Any?>(
+                            "name" to t.name,
+                            "description" to t.description,
+                            "parameters" to t.parametersSchema,
+                        )
+                    },
+                ),
+            )
+        }
+        val b = provider.baseUrl.trim().trimEnd('/')
+        val url = "$b/models/${profile.modelId}:generateContent"
+        return HttpRequestSpec("POST", url, headers, StrictJson.stringify(payload), stream = false)
+    }
+
+    override fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse {
+        val obj = try { Json.parseObj(resp.body) } catch (e: Exception) {
+            throw LlmException(LlmErrorKind.INVALID_RESPONSE, "Invalid Gemini JSON: ${e.message}", resp.statusCode, cause = e)
+        }
+        val cand = Json.list(obj["candidates"]).firstOrNull()?.let { Json.obj(it) }
+            ?: throw LlmException(LlmErrorKind.INVALID_RESPONSE, "Gemini returned no candidates", resp.statusCode)
+        val parts = Json.list(Json.obj(cand["content"])["parts"])
+        val textParts = ArrayList<String>()
+        val calls = ArrayList<LlmToolCall>()
+        for (raw in parts) {
+            val part = Json.obj(raw)
+            val txt = Json.str(part["text"])
+            if (txt.isNotEmpty()) textParts.add(txt)
+            val fc = part["functionCall"] as? Map<*, *>
+            if (fc != null) {
+                val fcObj = Json.obj(fc)
+                calls.add(
+                    LlmToolCall(
+                        id = "call_${UUID.randomUUID().toString().take(8)}",
+                        name = Json.str(fcObj["name"]),
+                        argumentsJson = StrictJson.stringify(fcObj["args"] ?: linkedMapOf<String, Any?>()),
+                    ),
+                )
+            }
+        }
+        val meta = Json.obj(obj["usageMetadata"])
+        return LlmResponse(
+            content = textParts.joinToString("\n"),
+            toolCalls = calls,
+            inputTokens = Json.int(meta["promptTokenCount"]),
+            outputTokens = Json.int(meta["candidatesTokenCount"]),
+            finishReason = Json.str(cand["finishReason"]).ifEmpty { "STOP" },
+        )
+    }
+
+    override fun buildTestRequest(provider: ProviderConnection, apiKey: String): HttpRequestSpec {
+        val headers = LinkedHashMap<String, String>()
+        if (apiKey.isNotBlank()) headers["x-goog-api-key"] = apiKey
+        headers.putAll(provider.customHeaders)
+        val b = provider.baseUrl.trim().trimEnd('/')
+        return HttpRequestSpec("GET", "$b/models", headers, connectTimeoutMs = 12_000, readTimeoutMs = 15_000)
+    }
+}
+
+class LlmGateway(
+    private val secrets: SecretStore,
+    private val transport: HttpTransport = UrlConnectionHttpTransport(),
+    private val maxRetries: Int = 2,
+    private val sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+    private val onUsageRecorded: ((UsageRecord) -> Unit)? = null,
+) {
+    private val adapters: Map<ApiFormat, ProviderAdapter> = mapOf(
+        ApiFormat.OPENAI_COMPATIBLE to OpenAiCompatibleAdapter(),
+        ApiFormat.ANTHROPIC to AnthropicAdapter(),
+        ApiFormat.GEMINI to GeminiAdapter(),
+    )
+
+    fun complete(
+        provider: ProviderConnection,
+        profile: ModelProfile,
+        request: LlmRequest,
+        onStreamChunk: ((String) -> Unit)? = null,
+    ): LlmResponse {
+        if (!provider.enabled) throw LlmException(LlmErrorKind.CONFIGURATION_ERROR, "Provider '${provider.name}' is disabled")
+        if (!profile.enabled) throw LlmException(LlmErrorKind.CONFIGURATION_ERROR, "Model profile '${profile.displayName}' is disabled")
+        val apiKey = secrets.get(provider.id) ?: ""
+        val adapter = adapters.getValue(provider.format)
+        val httpReq = adapter.buildRequest(provider, profile, apiKey, request)
+
+        var attempt = 0
+        var lastErr: LlmException? = null
+        while (attempt <= maxRetries) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val resp = transport.execute(httpReq) { line ->
+                    if (onStreamChunk != null && line.trim().startsWith("data:")) {
+                        val data = line.trim().removePrefix("data:").trim()
+                        if (data.isNotEmpty() && data != "[DONE]") {
+                            try {
+                                val chunk = Json.parseObj(data)
+                                val delta = Json.obj(Json.obj(Json.list(chunk["choices"]).firstOrNull())["delta"])
+                                val text = Json.str(delta["content"])
+                                if (text.isNotEmpty()) onStreamChunk(text)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+                val elapsed = System.currentTimeMillis() - t0
+                if (resp.statusCode !in 200..299) {
+                    val err = classifyHttpError(resp.statusCode, resp.body)
+                    recordUsage(request, provider, profile, 0, 0, elapsed, false, err.kind.name)
+                    if (err.retryable && attempt < maxRetries) {
+                        lastErr = err
+                        sleepFn(300L * (1L shl attempt))
+                        attempt++
+                        continue
+                    }
+                    throw err
+                }
+                val parsed = adapter.parseResponse(resp, httpReq.stream)
+                val cost = (parsed.inputTokens / 1000.0) * profile.costPer1kInputUsd +
+                    (parsed.outputTokens / 1000.0) * profile.costPer1kOutputUsd
+                val usage = UsageRecord(
+                    id = "USG-${UUID.randomUUID().toString().take(8)}",
+                    timestamp = State.nowUtc(),
+                    projectId = request.projectId,
+                    taskId = request.taskId,
+                    agentId = request.agentId,
+                    attemptId = request.attemptId,
+                    providerId = provider.id,
+                    modelProfileId = profile.id,
+                    inputTokens = parsed.inputTokens,
+                    outputTokens = parsed.outputTokens,
+                    estimatedCostUsd = cost,
+                    latencyMs = elapsed,
+                    success = true,
+                )
+                onUsageRecorded?.invoke(usage)
+                return parsed.copy(latencyMs = elapsed, usageRecord = usage)
+            } catch (e: LlmException) {
+                val elapsed = System.currentTimeMillis() - t0
+                val safeMsg = LogRedactor.redact(e.message ?: e.kind.name, secrets.allSecretValues())
+                val safeErr = LlmException(e.kind, safeMsg, e.httpCode, e.retryable, e.cause)
+                if (e.httpCode == 0) recordUsage(request, provider, profile, 0, 0, elapsed, false, e.kind.name)
+                if (safeErr.retryable && attempt < maxRetries) {
+                    lastErr = safeErr
+                    sleepFn(300L * (1L shl attempt))
+                    attempt++
+                    continue
+                }
+                throw safeErr
+            }
+        }
+        throw lastErr ?: LlmException(LlmErrorKind.PROVIDER_OUTAGE, "Provider call failed after retries")
+    }
+
+    data class ConnectionTestResult(val ok: Boolean, val message: String, val discoveredModels: List<String> = emptyList())
+
+    fun testConnection(provider: ProviderConnection): ConnectionTestResult {
+        return try {
+            val apiKey = secrets.get(provider.id) ?: ""
+            val adapter = adapters.getValue(provider.format)
+            val req = adapter.buildTestRequest(provider, apiKey)
+            val resp = transport.execute(req)
+            if (resp.statusCode in 200..299) {
+                val models = parseDiscoveredModels(resp.body)
+                ConnectionTestResult(true, "Connected (HTTP ${resp.statusCode}, ${models.size} model(s) visible)", models)
+            } else {
+                val err = classifyHttpError(resp.statusCode, resp.body)
+                ConnectionTestResult(false, err.message ?: "HTTP ${resp.statusCode}")
+            }
+        } catch (e: Exception) {
+            ConnectionTestResult(false, LogRedactor.redact(e.message ?: e.javaClass.simpleName, secrets.allSecretValues()))
+        }
+    }
+
+    private fun parseDiscoveredModels(body: String): List<String> = try {
+        val obj = Json.parseObj(body)
+        val dataList = Json.list(obj["data"]).ifEmpty { Json.list(obj["models"]) }
+        dataList.mapNotNull { raw ->
+            val m = Json.obj(raw)
+            Json.str(m["id"]).ifEmpty { Json.str(m["name"]).removePrefix("models/") }.ifEmpty { null }
+        }.take(50)
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun classifyHttpError(code: Int, rawBody: String): LlmException {
+        val body = LogRedactor.redact(rawBody.take(400), secrets.allSecretValues())
+        val lower = body.lowercase()
+        return when {
+            code == 401 || code == 403 -> LlmException(LlmErrorKind.AUTH_FAILED, "Authentication failed (HTTP $code): $body", code, false)
+            code == 429 -> LlmException(LlmErrorKind.RATE_LIMITED, "Rate limit exceeded (HTTP 429): $body", code, true)
+            code == 400 && (lower.contains("context") || lower.contains("token") || lower.contains("too long")) ->
+                LlmException(LlmErrorKind.CONTEXT_LENGTH, "Context length exceeded (HTTP 400): $body", code, false)
+            code >= 500 -> LlmException(LlmErrorKind.PROVIDER_OUTAGE, "Provider outage (HTTP $code): $body", code, true)
+            else -> LlmException(LlmErrorKind.INVALID_RESPONSE, "HTTP $code: $body", code, false)
+        }
+    }
+
+    private fun recordUsage(
+        req: LlmRequest,
+        provider: ProviderConnection,
+        profile: ModelProfile,
+        inTok: Int,
+        outTok: Int,
+        latencyMs: Long,
+        success: Boolean,
+        errorCode: String,
+    ) {
+        onUsageRecorded?.invoke(
+            UsageRecord(
+                id = "USG-${UUID.randomUUID().toString().take(8)}",
+                timestamp = State.nowUtc(),
+                projectId = req.projectId,
+                taskId = req.taskId,
+                agentId = req.agentId,
+                attemptId = req.attemptId,
+                providerId = provider.id,
+                modelProfileId = profile.id,
+                inputTokens = inTok,
+                outputTokens = outTok,
+                estimatedCostUsd = 0.0,
+                latencyMs = latencyMs,
+                success = success,
+                errorCode = errorCode,
+            ),
+        )
+    }
+}

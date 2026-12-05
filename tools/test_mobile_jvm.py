@@ -74,7 +74,7 @@ def main() -> int:
     base = ROOT / "apps/mobile/android/app/src"
     source = base / "main/java/io/github/golshandvr/aiworkbench"
     tests = sorted((base / "test/java/io/github/golshandvr/aiworkbench").glob("*Test.kt"))
-    sources = sorted((source / "core").glob("*.kt")) + [source / f"{name}.kt" for name in (
+    sources = sorted((source / "core").glob("*.kt")) + sorted((source / "autonomy").glob("*.kt")) + [source / f"{name}.kt" for name in (
         "CompanionClient", "CompanionCrypto", "QrDecode", "ReleaseInfo", "ReleaseManifest")]
     classes = args.classes or [f"io.github.golshandvr.aiworkbench.{test.stem}" for test in tests]
     with tempfile.TemporaryDirectory(prefix="aiwb-jvm-") as tmp:

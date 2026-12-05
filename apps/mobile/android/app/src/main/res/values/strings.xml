@@ -118,7 +118,29 @@
     <string name="mission_moved">The project changed — here is the current step.</string>
     <string name="pairing_used">This pairing code was already used. Create a new one on the desktop.</string>
     <string name="pairing_denied">The pairing was denied on the desktop.</string>
-    <string name="clock_skew">The phone's clock and the computer's clock differ by about %1$d minute(s). Set both to automatic time and try again.</string>
+    <string name="clock_skew">The phone\'s clock and the computer\'s clock differ by about %1$d minute(s). Set both to automatic time and try again.</string>
     <string name="answer_too_long">This answer is too long for the phone. Paste it on the computer, or send it in parts.</string>
     <string name="standalone_export_interrupted">Export was interrupted - nothing was saved. Try again.</string>
+    <!-- 4.0.0: Autonomous Local-First Multi-Agent Platform (ADR-010) -->
+    <string name="providers_title">API Providers &amp; Models</string>
+    <string name="providers_caps">API Providers &amp; Autonomy</string>
+    <string name="providers_open">Manage API Providers &amp; Models</string>
+    <string name="providers_security_note">API keys are encrypted at rest with Android Keystore (AES-256-GCM), never logged, and never exposed to workers. Note: direct client-side BYOK calls still require decrypted keys in memory during HTTPS requests on the device.</string>
+    <string name="providers_empty">No API provider configured yet. Add an OpenAI-compatible, Anthropic, or Gemini connection.</string>
+    <string name="provider_add">Add API Provider</string>
+    <string name="provider_test">Test Connection</string>
+    <string name="provider_delete">Delete Provider</string>
+    <string name="models_caps">Model Profiles</string>
+    <string name="models_empty">No model profile yet. Add one after creating a provider connection.</string>
+    <string name="model_add">Add Model Profile</string>
+    <string name="model_set_pm">Use as Default Project Manager</string>
+    <string name="model_delete">Delete Model Profile</string>
+    <string name="policy_caps">Automation Policy</string>
+    <string name="library_title">Agent &amp; Skill Library</string>
+    <string name="library_open">Open Agent &amp; Skill Library</string>
+    <string name="library_agents_caps">Worker Agent Templates</string>
+    <string name="library_add_agent">Create Agent Template</string>
+    <string name="library_skills_caps">Skill Registry</string>
+    <string name="library_add_skill">Create / Import Skill</string>
 </resources>
+

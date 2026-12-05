@@ -1,0 +1,565 @@
+package io.github.golshandvr.aiworkbench.autonomy
+
+import io.github.golshandvr.aiworkbench.core.Json
+import io.github.golshandvr.aiworkbench.core.ModelError
+import io.github.golshandvr.aiworkbench.core.Obj
+import io.github.golshandvr.aiworkbench.core.State
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Autonomous AI Project Manager & Orchestrator (ADR-010).
+ *
+ * 1. Analyses natural-language user requests, identifies ambiguities, and asks
+ *    concise clarification questions before jumping into code.
+ * 2. Builds & persists structured [ProjectSpec] and Markdown project artifacts
+ *    (`PROJECT_SPEC.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `TASKS.md`, `CHANGELOG.md`).
+ * 3. After explicit user approval, generates a dependency-aware task DAG, selects
+ *    suitable workers & relevant skills, and executes tasks with bounded parallelism.
+ * 4. Evaluates real [QualityGate] evidence, merges approved worker workspaces with
+ *    conflict detection & backups, and automatically retries or recovers failures.
+ */
+data class ManagerChatTurnResult(
+    val assistantMessage: ChatMessage,
+    val updatedSpec: ProjectSpec,
+    val specReadyForApproval: Boolean,
+    val clarificationQuestions: List<String>,
+)
+
+data class OrchestrationRunSummary(
+    val completedTasks: List<String>,
+    val failedTasks: List<String>,
+    val waitingApprovals: List<ApprovalRequest>,
+    val mergedFiles: List<String>,
+    val finalReport: String,
+)
+
+class ProjectManagerEngine(
+    private val projectStore: AutonomousProjectStore,
+    private val configStore: GlobalConfigStore,
+    private val gateway: LlmGateway,
+    private val backend: ExecutionBackend,
+    private val gitManager: LocalGitManager,
+) {
+    private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
+
+    /** Resolves the configured Project Manager (ProviderConnection, ModelProfile). */
+    fun resolveManagerModel(): Pair<ProviderConnection, ModelProfile> {
+        val cfg = configStore.load()
+        val st = projectStore.load()
+        val profileId = st.managerModelProfileId.ifEmpty { cfg.defaultManagerProfileId }
+        val profile = cfg.modelProfiles.firstOrNull { it.id == profileId && it.enabled }
+            ?: cfg.modelProfiles.firstOrNull { it.enabled }
+            ?: throw ModelError("No enabled Model Profile configured for the Project Manager. Configure an API provider and model profile in Settings.")
+        val provider = cfg.providers.firstOrNull { it.id == profile.providerId && it.enabled }
+            ?: throw ModelError("Provider '${profile.providerId}' for model '${profile.displayName}' is missing or disabled.")
+        return provider to profile
+    }
+
+    /** Resolves a worker's (ProviderConnection, ModelProfile), falling back to any enabled profile. */
+    fun resolveWorkerModel(agent: AgentTemplate): Pair<ProviderConnection, ModelProfile> {
+        val cfg = configStore.load()
+        val profile = cfg.modelProfiles.firstOrNull { it.id == agent.modelProfileId && it.enabled }
+            ?: cfg.modelProfiles.firstOrNull { it.enabled }
+            ?: throw ModelError("No enabled Model Profile configured for worker '${agent.name}'.")
+        val provider = cfg.providers.firstOrNull { it.id == profile.providerId && it.enabled }
+            ?: throw ModelError("Provider '${profile.providerId}' is missing or disabled.")
+        return provider to profile
+    }
+
+    /**
+     * Phase 1: Persistent Project Manager conversation.
+     * Asks focused clarification questions when requirements are ambiguous, or
+     * produces a structured [ProjectSpec] ready for explicit user approval.
+     */
+    fun sendUserMessage(
+        userText: String,
+        onStreamChunk: ((String) -> Unit)? = null,
+    ): ManagerChatTurnResult {
+        val trimmed = userText.trim()
+        if (trimmed.isEmpty()) throw ModelError("Message cannot be empty")
+        val (provider, profile) = resolveManagerModel()
+
+        val userMsg = ChatMessage(
+            id = "MSG-${UUID.randomUUID().toString().take(8)}",
+            role = "user",
+            content = trimmed,
+            timestamp = State.nowUtc(),
+        )
+        val stateBefore = projectStore.update { st ->
+            st.copy(conversations = st.conversations + userMsg)
+        }
+
+        val messages = ArrayList<LlmMessage>()
+        messages.add(LlmMessage("system", MANAGER_CHAT_SYSTEM_PROMPT))
+        if (stateBefore.spec.summary.isNotBlank()) {
+            messages.add(LlmMessage("system", "Current structured specification:\n${stateBefore.spec.toMarkdown()}"))
+        }
+        // Keep conversation window compact (last 12 turns) while relying on persisted spec
+        stateBefore.conversations.takeLast(12).forEach { m ->
+            messages.add(LlmMessage(if (m.role == "manager") "assistant" else "user", m.content))
+        }
+
+        val resp = gateway.complete(
+            provider = provider,
+            profile = profile,
+            request = LlmRequest(
+                projectId = stateBefore.projectId,
+                agentId = "project-manager",
+                messages = messages,
+                jsonMode = true,
+                stream = onStreamChunk != null,
+            ),
+            onStreamChunk = onStreamChunk,
+        )
+
+        val parsed = parseManagerJson(resp.content)
+        val reply = Json.str(parsed["reply"]).ifEmpty { resp.content.trim() }
+        val questions = Json.strs(parsed["clarification_questions"])
+        val readyForApproval = (parsed["spec_ready_for_approval"] as? Boolean) ?: false
+        val specObj = parsed["spec"] as? Map<*, *>
+
+        val updatedSpec = if (specObj != null) {
+            val sMap = Json.obj(specObj)
+            val prev = stateBefore.spec
+            prev.copy(
+                title = Json.str(sMap["title"]).ifEmpty { prev.title },
+                summary = Json.str(sMap["summary"]).ifEmpty { prev.summary },
+                goals = Json.strs(sMap["goals"]).ifEmpty { prev.goals },
+                functionalRequirements = Json.strs(sMap["functional_requirements"]).ifEmpty { prev.functionalRequirements },
+                technicalConstraints = Json.strs(sMap["technical_constraints"]).ifEmpty { prev.technicalConstraints },
+                environmentConstraints = Json.strs(sMap["environment_constraints"]).ifEmpty { prev.environmentConstraints },
+                architectureOverview = Json.str(sMap["architecture_overview"]).ifEmpty { prev.architectureOverview },
+                acceptanceCriteria = Json.strs(sMap["acceptance_criteria"]).ifEmpty { prev.acceptanceCriteria },
+                assumptions = Json.strs(sMap["assumptions"]).ifEmpty { prev.assumptions },
+                uncertainties = Json.strs(sMap["uncertainties"]).ifEmpty { prev.uncertainties },
+                revision = prev.revision + 1,
+            )
+        } else {
+            stateBefore.spec
+        }
+
+        val assistantMsg = ChatMessage(
+            id = "MSG-${UUID.randomUUID().toString().take(8)}",
+            role = "manager",
+            content = reply,
+            timestamp = State.nowUtc(),
+            clarificationQuestions = questions,
+            specReadyForApproval = readyForApproval,
+        )
+
+        val savedState = projectStore.update { st ->
+            val nextUsage = resp.usageRecord?.let { st.usage + it } ?: st.usage
+            val ev = ExecutionEvent(
+                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                projectId = st.projectId,
+                agentId = "project-manager",
+                type = "progress",
+                message = if (readyForApproval) "Specification draft ready for user approval (rev ${updatedSpec.revision})"
+                else if (questions.isNotEmpty()) "Manager asked ${questions.size} clarification question(s)"
+                else "Manager responded in chat",
+            )
+            st.copy(
+                spec = updatedSpec,
+                conversations = st.conversations + assistantMsg,
+                usage = nextUsage,
+                events = st.events + ev,
+            )
+        }
+        projectStore.syncMarkdownArtifacts(savedState, backend)
+        return ManagerChatTurnResult(assistantMsg, updatedSpec, readyForApproval, questions)
+    }
+
+    /** Explicit user approval gate for the structured Project Specification. */
+    fun approveSpecification(): ProjectAutonomousState {
+        val updated = projectStore.update { st ->
+            if (st.spec.summary.isBlank() && st.spec.goals.isEmpty()) {
+                throw ModelError("No project specification draft exists yet. Describe your project to the Project Manager first.")
+            }
+            val approvedSpec = st.spec.copy(approved = true, approvedAt = State.nowUtc())
+            val dec = ProjectDecision(
+                id = "DEC-${st.decisions.size + 1}",
+                title = "Approved Project Specification (rev ${approvedSpec.revision})",
+                rationale = approvedSpec.summary.take(300),
+            )
+            val ev = ExecutionEvent(
+                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                projectId = st.projectId,
+                agentId = "project-manager",
+                type = "approval",
+                message = "User approved Project Specification (rev ${approvedSpec.revision})",
+            )
+            st.copy(spec = approvedSpec, decisions = st.decisions + dec, events = st.events + ev)
+        }
+        projectStore.syncMarkdownArtifacts(updated, backend)
+        return updated
+    }
+
+    /**
+     * Phase 2: Generates a dependency-aware task DAG from the approved ProjectSpec,
+     * assigns specialized workers & relevant skills, validates for cycles, and persists.
+     */
+    fun generateDevelopmentPlan(): List<AutonomousTask> {
+        val st = projectStore.load()
+        if (!st.spec.approved) {
+            throw ModelError("Approve the Project Specification before generating the development plan.")
+        }
+        val cfg = configStore.load()
+        val (provider, profile) = resolveManagerModel()
+        val enabledAgents = cfg.agentTemplates.filter { it.enabled }
+        val enabledSkills = cfg.skills.filter { it.enabled }
+
+        val planPrompt = buildString {
+            appendLine("Create a concise, dependency-aware development plan for this approved specification.")
+            appendLine()
+            appendLine(st.spec.toMarkdown())
+            appendLine("Available workers:")
+            enabledAgents.forEach { a -> appendLine("- id=${a.id} name=${a.name} role=${a.role}: ${a.description}") }
+            appendLine()
+            appendLine("Available skills:")
+            enabledSkills.forEach { s -> appendLine("- id=${s.id} name=${s.name} category=${s.category}: ${s.description}") }
+            appendLine()
+            appendLine("Respond with strict JSON: {\"tasks\": [{\"id\": \"T1\", \"title\": \"...\", \"description\": \"...\", \"expected_output\": \"...\", \"owner_agent_id\": \"tpl-developer\", \"priority\": 80, \"depends_on\": [], \"acceptance_criteria\": [\"...\"], \"required_files\": [\"...\"], \"allowed_paths\": [\"*\"], \"attached_skill_ids\": [\"skill-safe-edits\"], \"validation_command\": \"check-syntax\"}]}")
+        }
+
+        val resp = gateway.complete(
+            provider = provider,
+            profile = profile,
+            request = LlmRequest(
+                projectId = st.projectId,
+                agentId = "project-manager",
+                messages = listOf(
+                    LlmMessage("system", "You are an autonomous AI Project Manager. Output strictly valid JSON with a 'tasks' array forming a DAG."),
+                    LlmMessage("user", planPrompt),
+                ),
+                jsonMode = true,
+            ),
+        )
+
+        val parsed = parseManagerJson(resp.content)
+        val rawTasks = Json.list(parsed["tasks"])
+        if (rawTasks.isEmpty()) throw ModelError("Project Manager plan returned no tasks.")
+
+        val validAgentIds = enabledAgents.map { it.id }.toSet()
+        val defaultDevId = enabledAgents.firstOrNull { it.role == "developer" }?.id ?: enabledAgents.first().id
+        val validSkillIds = enabledSkills.map { it.id }.toSet()
+
+        val createdTasks = rawTasks.mapIndexed { idx, raw ->
+            val m = Json.obj(raw)
+            val id = Json.str(m["id"]).ifEmpty { "T${idx + 1}" }
+            val owner = Json.str(m["owner_agent_id"]).takeIf { it in validAgentIds } ?: defaultDevId
+            val skills = Json.strs(m["attached_skill_ids"]).filter { it in validSkillIds }
+            AutonomousTask(
+                id = id,
+                title = Json.str(m["title"]).ifEmpty { "Task $id" },
+                description = Json.str(m["description"]).ifEmpty { Json.str(m["title"]) },
+                expectedOutput = Json.str(m["expected_output"]),
+                ownerAgentId = owner,
+                status = WorkerTaskStatus.QUEUED,
+                priority = Json.int(m["priority"]).takeIf { it > 0 } ?: (100 - idx * 5),
+                dependsOn = Json.strs(m["depends_on"]),
+                acceptanceCriteria = Json.strs(m["acceptance_criteria"]),
+                requiredFiles = Json.strs(m["required_files"]),
+                allowedPaths = Json.strs(m["allowed_paths"]).ifEmpty { listOf("*") },
+                attachedSkillIds = skills,
+                validationCommand = Json.str(m["validation_command"]).ifEmpty { "check-syntax" },
+                maxRetries = st.autonomyPolicy.maxRetriesPerTask,
+            )
+        }
+
+        val cycle = TaskScheduler.detectCycles(createdTasks)
+        if (cycle.isNotEmpty()) {
+            throw ModelError("Project Manager produced a dependency cycle involving: ${cycle.joinToString(", ")}")
+        }
+
+        val saved = projectStore.update { cur ->
+            val nextUsage = resp.usageRecord?.let { cur.usage + it } ?: cur.usage
+            val ev = ExecutionEvent(
+                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                projectId = cur.projectId,
+                agentId = "project-manager",
+                type = "progress",
+                message = "Generated development plan with ${createdTasks.size} task(s)",
+            )
+            cur.copy(tasks = createdTasks, usage = nextUsage, events = cur.events + ev)
+        }
+        projectStore.syncMarkdownArtifacts(saved, backend)
+        return createdTasks
+    }
+
+    /**
+     * Phase 3: Autonomous Execution Loop.
+     * Runs ready DAG waves in bounded parallelism, evaluates QualityGate evidence,
+     * merges approved changes with conflict detection/backups, and retries failures
+     * within policy limits & circuit breaker.
+     */
+    fun runAutonomousCycle(
+        approvedActions: Set<PermissionAction> = emptySet(),
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+        onEvent: ((ExecutionEvent) -> Unit)? = null,
+    ): OrchestrationRunSummary {
+        val completed = ArrayList<String>()
+        val failed = ArrayList<String>()
+        val waitingApprovals = ArrayList<ApprovalRequest>()
+        val allMergedFiles = ArrayList<String>()
+
+        val cfg = configStore.load()
+        val agentMap = cfg.agentTemplates.associateBy { it.id }
+
+        var guardRounds = 0
+        while (!cancelFlag.get() && guardRounds++ < 25) {
+            val st = projectStore.load()
+            val batch = TaskScheduler.selectNextBatch(st.tasks, agentMap, st.autonomyPolicy, st.consecutiveFailures)
+            if (batch.isEmpty()) break
+
+            // Mark selected tasks as RUNNING with fresh attempt IDs
+            val startedTasks = ArrayList<AutonomousTask>()
+            val stRunning = projectStore.update { cur ->
+                val updated = cur.tasks.map { t ->
+                    if (batch.any { it.id == t.id }) {
+                        val att = "ATT-${UUID.randomUUID().toString().take(8)}"
+                        val started = t.copy(
+                            status = WorkerTaskStatus.RUNNING,
+                            attemptId = att,
+                            attemptCount = t.attemptCount + 1,
+                            branchName = "aiwb/task-${t.id.lowercase()}",
+                            startedAt = State.nowUtc(),
+                            updatedAt = State.nowUtc(),
+                        )
+                        startedTasks.add(started)
+                        started
+                    } else t
+                }
+                cur.copy(tasks = updated)
+            }
+
+            // Execute batch with bounded parallelism
+            val pool = Executors.newFixedThreadPool(startedTasks.size.coerceIn(1, stRunning.autonomyPolicy.maxParallelWorkers))
+            val results = try {
+                val futures = startedTasks.map { task ->
+                    pool.submit(Callable {
+                        val agent = agentMap[task.ownerAgentId]
+                            ?: throw ModelError("Agent '${task.ownerAgentId}' not found")
+                        val (provider, profile) = resolveWorkerModel(agent)
+                        workerRuntime.executeTask(
+                            state = stRunning,
+                            task = task,
+                            agent = agent,
+                            provider = provider,
+                            profile = profile,
+                            allSkills = cfg.skills,
+                            approvedActions = approvedActions,
+                            cancelFlag = cancelFlag,
+                            onEvent = onEvent,
+                        )
+                    })
+                }
+                futures.map { it.get() }
+            } finally {
+                pool.shutdownNow()
+            }
+
+            // Process results deterministically (revision-checked, conflict-checked, backed up)
+            for (res in results) {
+                val latestState = projectStore.load()
+                val currentTask = latestState.tasks.firstOrNull { it.id == res.taskId }
+                if (currentTask == null || !TaskScheduler.isAttemptCurrent(currentTask, res.attemptId, res.expectedRevision)) {
+                    gitManager.cleanupWorkspace(res.workspace)
+                    continue
+                }
+
+                when (res.status) {
+                    WorkerTaskStatus.UNDER_REVIEW -> {
+                        val merge = gitManager.mergeWorkspace(
+                            ws = res.workspace,
+                            commitMessage = "${currentTask.id}: ${currentTask.title}",
+                            branch = latestState.activeBranch,
+                        )
+                        gitManager.cleanupWorkspace(res.workspace)
+                        if (merge.ok) {
+                            completed.add(currentTask.id)
+                            allMergedFiles.addAll(merge.mergedFiles)
+                            projectStore.update { cur ->
+                                val nextTasks = cur.tasks.map { t ->
+                                    if (t.id == currentTask.id) {
+                                        t.copy(
+                                            status = WorkerTaskStatus.ACCEPTED,
+                                            changedFiles = merge.mergedFiles,
+                                            validationSummary = res.qualityReport?.summary ?: "Passed",
+                                            workerNotes = res.workerNotes,
+                                            lastError = "",
+                                            failureCategory = "",
+                                            finishedAt = State.nowUtc(),
+                                            updatedAt = State.nowUtc(),
+                                        )
+                                    } else t
+                                }
+                                val nextCommits = merge.commit?.let { cur.commits + it } ?: cur.commits
+                                cur.copy(
+                                    tasks = nextTasks,
+                                    commits = nextCommits,
+                                    events = cur.events + res.events,
+                                    consecutiveFailures = 0,
+                                )
+                            }
+                        } else {
+                            failed.add(currentTask.id)
+                            projectStore.update { cur ->
+                                val nextTasks = cur.tasks.map { t ->
+                                    if (t.id == currentTask.id) {
+                                        t.copy(
+                                            status = WorkerTaskStatus.FAILED,
+                                            lastError = merge.message,
+                                            failureCategory = FailureCategory.CONFLICT.wire,
+                                            updatedAt = State.nowUtc(),
+                                        )
+                                    } else t
+                                }
+                                cur.copy(
+                                    tasks = nextTasks,
+                                    events = cur.events + res.events,
+                                    consecutiveFailures = cur.consecutiveFailures + 1,
+                                )
+                            }
+                        }
+                    }
+
+                    WorkerTaskStatus.WAITING_INPUT -> {
+                        gitManager.cleanupWorkspace(res.workspace)
+                        res.pendingApproval?.let { waitingApprovals.add(it) }
+                        projectStore.update { cur ->
+                            val nextTasks = cur.tasks.map { t ->
+                                if (t.id == currentTask.id) t.copy(status = WorkerTaskStatus.WAITING_INPUT, updatedAt = State.nowUtc()) else t
+                            }
+                            val nextApprovals = res.pendingApproval?.let { cur.approvals + it } ?: cur.approvals
+                            cur.copy(tasks = nextTasks, approvals = nextApprovals, events = cur.events + res.events)
+                        }
+                    }
+
+                    WorkerTaskStatus.CANCELLED -> {
+                        gitManager.cleanupWorkspace(res.workspace)
+                        projectStore.update { cur ->
+                            val nextTasks = cur.tasks.map { t ->
+                                if (t.id == currentTask.id) t.copy(status = WorkerTaskStatus.CANCELLED, lastError = res.error, updatedAt = State.nowUtc()) else t
+                            }
+                            cur.copy(tasks = nextTasks, events = cur.events + res.events)
+                        }
+                    }
+
+                    else -> {
+                        gitManager.cleanupWorkspace(res.workspace)
+                        val nextFailures = latestState.consecutiveFailures + 1
+                        val canRetry = TaskScheduler.canRetry(currentTask, latestState.autonomyPolicy, nextFailures)
+                        if (!canRetry) failed.add(currentTask.id)
+                        projectStore.update { cur ->
+                            val nextTasks = cur.tasks.map { t ->
+                                if (t.id == currentTask.id) {
+                                    t.copy(
+                                        status = if (canRetry) WorkerTaskStatus.QUEUED else WorkerTaskStatus.FAILED,
+                                        lastError = res.error,
+                                        failureCategory = res.failureCategory.wire,
+                                        validationSummary = res.qualityReport?.summary ?: res.error,
+                                        extraInstructions = if (canRetry) {
+                                            "Previous attempt failed [${res.failureCategory.wire}]: ${res.error}. Fix the root cause and re-validate."
+                                        } else t.extraInstructions,
+                                        updatedAt = State.nowUtc(),
+                                    )
+                                } else t
+                            }
+                            cur.copy(tasks = nextTasks, events = cur.events + res.events, consecutiveFailures = nextFailures)
+                        }
+                    }
+                }
+            }
+        }
+
+        val finalState = projectStore.load()
+        projectStore.syncMarkdownArtifacts(finalState, backend)
+        val report = buildString {
+            appendLine("Autonomous cycle finished.")
+            appendLine("- Accepted tasks: ${completed.size} (${completed.joinToString(", ").ifEmpty { "none" }})")
+            appendLine("- Failed tasks: ${failed.size} (${failed.joinToString(", ").ifEmpty { "none" }})")
+            appendLine("- Pending approvals: ${waitingApprovals.size}")
+            appendLine("- Merged files: ${allMergedFiles.distinct().size}")
+        }
+        return OrchestrationRunSummary(completed, failed, waitingApprovals, allMergedFiles.distinct(), report)
+    }
+
+    /** Manual control actions from the AI Team monitoring screen. */
+    fun pauseTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.PAUSED, revision = it.revision + 1) }
+    fun resumeTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.QUEUED, revision = it.revision + 1) }
+    fun cancelTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.CANCELLED, revision = it.revision + 1) }
+    fun reassignTask(taskId: String, newAgentId: String) = updateTask(taskId) {
+        it.copy(ownerAgentId = newAgentId, status = WorkerTaskStatus.QUEUED, revision = it.revision + 1)
+    }
+    fun addTaskInstruction(taskId: String, instruction: String) = updateTask(taskId) {
+        it.copy(extraInstructions = (it.extraInstructions + "\n" + instruction.trim()).trim(), revision = it.revision + 1)
+    }
+
+    fun resolveApproval(approvalId: String, approved: Boolean): ProjectAutonomousState = projectStore.update { st ->
+        val target = st.approvals.firstOrNull { it.id == approvalId }
+        val nextApprovals = st.approvals.map { a ->
+            if (a.id == approvalId) a.copy(status = if (approved) ApprovalStatus.APPROVED else ApprovalStatus.DENIED, resolvedAt = State.nowUtc())
+            else a
+        }
+        val nextTasks = st.tasks.map { t ->
+            if (target != null && t.id == target.taskId && t.status == WorkerTaskStatus.WAITING_INPUT) {
+                t.copy(status = if (approved) WorkerTaskStatus.QUEUED else WorkerTaskStatus.CANCELLED, revision = t.revision + 1)
+            } else t
+        }
+        st.copy(approvals = nextApprovals, tasks = nextTasks)
+    }
+
+    private fun updateTask(taskId: String, transform: (AutonomousTask) -> AutonomousTask): ProjectAutonomousState =
+        projectStore.update { st ->
+            st.copy(tasks = st.tasks.map { if (it.id == taskId) transform(it).copy(updatedAt = State.nowUtc()) else it })
+        }
+
+    private fun parseManagerJson(raw: String): Obj {
+        val cleaned = raw.trim()
+            .removePrefix("```json").removePrefix("```")
+            .removeSuffix("```").trim()
+        return try {
+            Json.parseObj(cleaned)
+        } catch (_: Exception) {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                try { Json.parseObj(cleaned.substring(start, end + 1)) } catch (_: Exception) { linkedMapOf("reply" to raw) }
+            } else {
+                linkedMapOf("reply" to raw)
+            }
+        }
+    }
+
+    companion object {
+        private val MANAGER_CHAT_SYSTEM_PROMPT = """
+            You are the AI Project Manager inside AI Workbench (an autonomous local-first Android development platform).
+            Your job is to understand the user's software project deeply before code is written:
+            - If requirements are ambiguous or missing key constraints, ask 2-4 focused, practical clarification questions (never an endless questionnaire).
+            - Do NOT ask questions whose answers are already known.
+            - Progressively build a structured specification with goals, functional requirements, technical/environment constraints, proposed architecture, acceptance criteria, assumptions, and remaining uncertainties.
+            - Once you have enough clarity, set "spec_ready_for_approval": true and present a concise summary so the user can approve it.
+            Always respond with a single JSON object:
+            {
+              "reply": "Clear conversational message to the user",
+              "clarification_questions": ["optional focused questions"],
+              "spec_ready_for_approval": false,
+              "spec": {
+                "title": "...",
+                "summary": "...",
+                "goals": ["..."],
+                "functional_requirements": ["..."],
+                "technical_constraints": ["..."],
+                "environment_constraints": ["..."],
+                "architecture_overview": "...",
+                "acceptance_criteria": ["..."],
+                "assumptions": ["..."],
+                "uncertainties": ["..."]
+              }
+            }
+        """.trimIndent()
+    }
+}
