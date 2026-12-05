@@ -66,6 +66,20 @@ class ProvidersSettingsActivity : Activity() {
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
         val vault = AutonomyRuntimeHolder.secretVault(this)
 
+        // Zero-friction readiness banner when at least 1 provider + 1 model exist
+        if (cfg.providers.isNotEmpty() && cfg.modelProfiles.isNotEmpty()) {
+            val pm = cfg.modelProfiles.firstOrNull { it.id == cfg.defaultManagerProfileId } ?: cfg.modelProfiles.first()
+            root.addView(Ui5.card(this).apply {
+                addView(Ui5.badge(this@ProvidersSettingsActivity, "READY TO BUILD", "ok"))
+                addView(Ui5.body(
+                    this@ProvidersSettingsActivity,
+                    "Model '${pm.displayName}' is active for both the Project Manager and all Workers automatically. Adding extra models is optional.",
+                    color = "text",
+                ))
+                addView(Ui5.button(this@ProvidersSettingsActivity, "Done — Back to Project", primary = true) { finish() })
+            })
+        }
+
         // 1. Provider Connections
         root.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProvidersSettingsActivity, getString(R.string.providers_caps)))

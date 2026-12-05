@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## [4.3.0] - 2026-12-05
+
+### Guided 5-Step Flow, Post-Completion Loop, ZIP Export & Sheet Dialog Fix
+- **Fixed `Inspect N Changed File(s)` dialog bug (`Ui5.sheetDialog`):** Changed dialog container height from `WRAP_CONTENT` to `MATCH_PARENT` with `isFillViewport = true` so the inner `ScrollView` never collapses to 0px and all file buttons are immediately visible and tappable.
+- **Persistent 5-Step Smart Next-Step Guidance Banner (`ProjectWorkspaceActivity.kt`):** Shows your exact stage (`Step 1/5` → `Step 5/5`) across all tabs with one clear primary action button so you never hit a dead end.
+- **Post-Completion Loop (`ProjectManagerEngine.planNextPhase` + automatic chat handoff):** When tasks complete, the Project Manager automatically posts a completion summary into `PM Chat` and offers **Plan Next Phase (Continue Building)**, **Export Project as ZIP**, and **Browse Project Files**.
+- **Full End-to-End Plan Prompt:** Updated `generateDevelopmentPlan()` to decompose approved specs into 3–6 concrete end-to-end tasks instead of stopping at a single Setup task.
+- **Zero-Friction Single-Model Readiness (`ProvidersSettingsActivity.kt`):** Displays a clear `READY TO BUILD` banner and **Done — Back to Project** button as soon as 1 provider and 1 model are configured, plus automatic navigation to **AI Team** when launching workers.
+
 ## [4.2.0] - 2026-12-05
 
 ### On-Device Visual & Technical Fixes (Real-Phone Feedback Pass)

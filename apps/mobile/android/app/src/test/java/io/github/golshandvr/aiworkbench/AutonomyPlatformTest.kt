@@ -419,6 +419,7 @@ class AutonomyPlatformTest {
         assertTrue(reloaded.events.any { it.type == "task_completed" })
         assertTrue(reloaded.commits.isNotEmpty())
         assertTrue("Worker usage records must be persisted", reloaded.usage.any { it.agentId == "tpl-developer" && it.inputTokens > 0 })
+        assertTrue("Manager posts automatic completion summary to PM Chat", reloaded.conversations.last().content.contains("Completed 1 task(s)"))
         assertTrue(File(reopenedStore.filesDir, "src/TodoApp.kt").isFile)
         assertTrue(File(reopenedStore.filesDir, "tasks_schema.json").isFile)
         assertTrue(File(reopenedStore.filesDir, "TASKS.md").isFile)

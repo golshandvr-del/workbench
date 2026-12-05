@@ -332,6 +332,7 @@ object Ui5 {
         })
         container.addView(divider(ctx))
         val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
             addView(bodyView)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
@@ -361,9 +362,10 @@ object Ui5 {
         container.addView(actions)
 
         val outer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
             val m = dp(ctx, 14)
             setPadding(m, m, m, m)
-            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         dlg.setContentView(outer)
         dlg.window?.apply {

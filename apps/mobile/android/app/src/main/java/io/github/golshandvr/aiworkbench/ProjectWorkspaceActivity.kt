@@ -17,16 +17,18 @@ import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
+import java.io.File
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
- * Phone-first Autonomous Project Workspace (ADR-010, upgraded v4.2.0).
+ * Phone-first Autonomous Project Workspace (ADR-010, upgraded v4.3.0).
  *
- * - Zero-flicker full-width segmented tab bar (no recreate() flash)
- * - Smart KPI header (Tasks Done, Active, Tokens or Cost) + progress bar
- * - Midnight/Daylight themed sheet dialogs with formatted Markdown rendering
- * - Live streaming PM Chat bubbles + auto-polling AI Team with embedded MissionMapView
- * - One-tap inspection of each worker's changed files directly from task cards
+ * - Persistent 5-step Smart Next-Step Guidance Banner across all tabs (eliminates dead ends)
+ * - Auto-navigation to AI Team when autonomous workers launch
+ * - Post-completion handoff: Plan Next Phase, Open Files, or Export Project ZIP
+ * - Flicker-free equal-width segmented tab bar + live MissionMapView + streaming PM Chat
  */
 class ProjectWorkspaceActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -46,6 +48,9 @@ class ProjectWorkspaceActivity : Activity() {
             if (AutonomyRuntimeHolder.isRunning(projectId)) {
                 if (activeTab == "team" || activeTab == "events") render()
                 main.postDelayed(this, 1500L)
+            } else {
+                // One final refresh when background run finishes so Step 5 banner appears immediately
+                render()
             }
         }
     }
@@ -87,16 +92,20 @@ class ProjectWorkspaceActivity : Activity() {
         render()
     }
 
+    private fun switchToTab(key: String) {
+        if (activeTab != key) {
+            activeTab = key
+            rebuildTabs()
+        }
+        render()
+        scroll.scrollTo(0, 0)
+    }
+
     private fun rebuildTabs() {
         tabsBar.removeAllViews()
         tabs.forEachIndexed { idx, (key, label) ->
             val btn: Button = Ui5.button(this, label, primary = key == activeTab) {
-                if (activeTab != key) {
-                    activeTab = key
-                    rebuildTabs()
-                    render()
-                    scroll.scrollTo(0, 0)
-                }
+                switchToTab(key)
             }.apply {
                 minHeight = Ui5.dp(this@ProjectWorkspaceActivity, 40)
                 setPadding(Ui5.dp(this@ProjectWorkspaceActivity, 6), 0, Ui5.dp(this@ProjectWorkspaceActivity, 6), 0)
@@ -133,10 +142,54 @@ class ProjectWorkspaceActivity : Activity() {
         super.onDestroy()
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_EXPORT_ZIP && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            runBg("Project ZIP exported") {
+                val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+                val files = AutonomyRuntimeHolder.localBackend().listFiles(store.filesDir)
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    ZipOutputStream(out).use { zos ->
+                        for (rel in files) {
+                            val f = File(store.filesDir, rel)
+                            if (f.isFile) {
+                                zos.putNextEntry(ZipEntry(rel))
+                                zos.write(f.readBytes())
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                } ?: error("Cannot open output stream for ZIP")
+            }
+        }
+    }
+
+    private fun exportProjectZip() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "${projectId}-files.zip")
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_EXPORT_ZIP)
+    }
+
+    private fun startAutonomousRun() {
+        AutonomyForegroundService.start(this, projectId)
+        switchToTab("team")
+        main.removeCallbacks(livePoller)
+        main.postDelayed(livePoller, 1200L)
+        Toast.makeText(this, "Autonomous workers started — watching live progress", Toast.LENGTH_SHORT).show()
+    }
+
     private fun render() {
         content.removeAllViews()
         streamingTextView = null
         renderProjectHeader()
+        renderNextStepGuide()
         when (activeTab) {
             "team" -> renderTeam()
             "files" -> renderFilesAndGit()
@@ -169,19 +222,87 @@ class ProjectWorkspaceActivity : Activity() {
             thirdMetric,
         )))
         if (total > 0) content.addView(Ui5.progressBar(this, pct))
+    }
 
-        if (AutonomyRuntimeHolder.isRunning(projectId)) {
-            val liveMsg = AutonomyRuntimeHolder.liveStatus(projectId).ifEmpty { "Autonomous workers running…" }
-            content.addView(Ui5.card(this).apply {
-                addView(Ui5.badge(this@ProjectWorkspaceActivity, "RUNNING LIVE", "active"))
-                addView(Ui5.body(this@ProjectWorkspaceActivity, liveMsg, color = "text"))
-                addView(Ui5.button(this@ProjectWorkspaceActivity, "Stop Execution") {
-                    AutonomyRuntimeHolder.cancelProject(projectId)
-                    Toast.makeText(this@ProjectWorkspaceActivity, "Cancellation signal sent", Toast.LENGTH_SHORT).show()
-                    render()
-                })
-            })
-        }
+    /** Persistent 5-step guidance banner so the user always knows where they are and what to tap next. */
+    private fun renderNextStepGuide() {
+        val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val hasModel = cfg.providers.any { it.enabled } && cfg.modelProfiles.any { it.enabled }
+        val isRunning = AutonomyRuntimeHolder.isRunning(projectId)
+        val pendingApprovals = st.approvals.count { it.status == ApprovalStatus.PENDING }
+        val openTasks = st.tasks.count { !it.status.isTerminal() }
+        val acceptedTasks = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+
+        content.addView(Ui5.card(this).apply {
+            when {
+                !hasModel -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 1/5 · CONNECT AI", "warn"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Add at least 1 API provider and model profile. One model automatically powers both the Project Manager and all Workers.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Configure API & Model", primary = true) {
+                        startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
+                    })
+                }
+                isRunning -> {
+                    val liveMsg = AutonomyRuntimeHolder.liveStatus(projectId).ifEmpty { "Autonomous workers are building your project…" }
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · BUILDING LIVE", "active"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, liveMsg, color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Stop Execution") {
+                        AutonomyRuntimeHolder.cancelProject(projectId)
+                        Toast.makeText(this@ProjectWorkspaceActivity, "Cancellation signal sent", Toast.LENGTH_SHORT).show()
+                        render()
+                    })
+                }
+                pendingApprovals > 0 -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "ACTION REQUIRED · $pendingApprovals APPROVAL(S)", "warn"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "A worker paused for your permission before proceeding.", color = "text"))
+                    if (activeTab != "team") {
+                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Review Pending Approvals", primary = true) { switchToTab("team") })
+                    }
+                }
+                st.spec.summary.isBlank() -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 2/5 · DESCRIBE PROJECT", "active"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Tell the Project Manager what you want to build in PM Chat. It will ask short clarifying questions before drafting your spec.", color = "text"))
+                    if (activeTab != "chat") {
+                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Open PM Chat", primary = true) { switchToTab("chat") })
+                    }
+                }
+                !st.spec.approved -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 2/5 · APPROVE SPECIFICATION", "warn"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Your specification draft is ready. Inspect it or approve it so the manager can create your full build plan.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Approve Specification", primary = true) {
+                        runBg("Specification approved") { AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).approveSpecification() }
+                    })
+                }
+                st.tasks.isEmpty() -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 3/5 · CREATE BUILD PLAN", "active"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Specification approved! Next, generate a multi-step development plan for your AI team.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Generate Full Build Plan", primary = true) {
+                        runBg("Build plan ready") { AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).generateDevelopmentPlan() }
+                    })
+                }
+                openTasks > 0 -> {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · READY TO BUILD ($openTasks OPEN)", "active"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "$openTasks task(s) are queued and ready. Tap below to run your autonomous workers.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Autonomous Workers", primary = true) { startAutonomousRun() })
+                }
+                else -> {
+                    // Step 5/5: All planned tasks are done — eliminate dead end with clear next actions!
+                    val fileCount = AutonomyRuntimeHolder.localBackend().listFiles(AutonomyRuntimeHolder.projectStore(this@ProjectWorkspaceActivity, projectId).filesDir).size
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 5/5 · PHASE COMPLETE ($acceptedTasks DONE · $fileCount FILES)", "ok"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "All planned tasks passed the quality gate. Continue building the next phase, inspect your code, or export a ZIP.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Plan Next Phase (Continue Building)", primary = true) {
+                        runBg("Next phase planned — tap Run Autonomous Workers") {
+                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).planNextPhase()
+                        }
+                    })
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Export Project as ZIP") { exportProjectZip() })
+                    if (activeTab != "files") {
+                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Browse Project Files ($fileCount)") { switchToTab("files") })
+                    }
+                }
+            }
+        })
     }
 
     private fun renderChat() {
@@ -191,15 +312,14 @@ class ProjectWorkspaceActivity : Activity() {
         val pmProfile = cfg.modelProfiles.firstOrNull { it.id == st.managerModelProfileId.ifEmpty { cfg.defaultManagerProfileId } }
             ?: cfg.modelProfiles.firstOrNull { it.enabled }
 
-        content.addView(Ui5.card(this).apply {
-            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Project Manager"))
-            addView(Ui5.badge(
-                this@ProjectWorkspaceActivity,
-                "${st.autonomyPolicy.level.wire} · ${pmProfile?.displayName ?: "No Model"}",
-                if (pmProfile != null) "active" else "warn",
-            ))
-            if (st.spec.summary.isNotBlank()) {
-                addView(Ui5.badge(this@ProjectWorkspaceActivity, if (st.spec.approved) "SPEC APPROVED" else "SPEC DRAFT", if (st.spec.approved) "ok" else "warn"))
+        if (st.spec.summary.isNotBlank()) {
+            content.addView(Ui5.card(this).apply {
+                addView(Ui5.caps(this@ProjectWorkspaceActivity, "Project Specification"))
+                addView(Ui5.badge(
+                    this@ProjectWorkspaceActivity,
+                    "${if (st.spec.approved) "APPROVED" else "DRAFT"} · ${pmProfile?.displayName ?: "No Model"}",
+                    if (st.spec.approved) "ok" else "warn",
+                ))
                 addView(Ui5.title(this@ProjectWorkspaceActivity, st.spec.title.ifBlank { projectId }))
                 addView(Ui5.body(this@ProjectWorkspaceActivity, st.spec.summary))
                 addView(Ui5.button(this@ProjectWorkspaceActivity, "Inspect Full Specification") {
@@ -209,34 +329,11 @@ class ProjectWorkspaceActivity : Activity() {
                         Ui5.markdownView(this@ProjectWorkspaceActivity, st.spec.toMarkdown()),
                     )
                 })
-                if (!st.spec.approved) {
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Approve Specification", primary = true) {
-                        runBg("Specification approved") { AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).approveSpecification() }
-                    })
-                } else {
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Generate Development Plan", primary = st.tasks.isEmpty()) {
-                        runBg("Development plan created") { AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).generateDevelopmentPlan() }
-                    })
-                    if (st.tasks.isNotEmpty() && !AutonomyRuntimeHolder.isRunning(projectId)) {
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Autonomous Workers", primary = true) {
-                            AutonomyForegroundService.start(this@ProjectWorkspaceActivity, projectId)
-                            main.removeCallbacks(livePoller)
-                            main.postDelayed(livePoller, 1200L)
-                            Toast.makeText(this@ProjectWorkspaceActivity, "Autonomous execution started", Toast.LENGTH_SHORT).show()
-                            main.postDelayed({ if (!isFinishing && !isDestroyed) render() }, 600L)
-                        })
-                    }
-                }
-            }
-            if (pmProfile == null) {
-                addView(Ui5.button(this@ProjectWorkspaceActivity, "Configure APIs & Models", primary = true) {
-                    startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
-                })
-            }
-        })
+            })
+        }
 
         content.addView(Ui5.card(this).apply {
-            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Conversation"))
+            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Conversation with Project Manager"))
             if (st.conversations.isEmpty()) {
                 addView(Ui5.body(this@ProjectWorkspaceActivity, "Describe the software you want to build. The Project Manager will ask focused clarification questions before drafting your specification."))
             } else {
@@ -260,7 +357,7 @@ class ProjectWorkspaceActivity : Activity() {
             streamingTextView = liveStreamView
             addView(liveStreamView)
 
-            val input = Ui5.input(this@ProjectWorkspaceActivity, "Describe your project or answer the manager's questions…", minLines = 3)
+            val input = Ui5.input(this@ProjectWorkspaceActivity, "Describe your project, answer questions, or ask for new features…", minLines = 3)
             addView(input)
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Send to Project Manager", primary = true) {
                 val txt = input.text.toString().trim()
@@ -346,7 +443,7 @@ class ProjectWorkspaceActivity : Activity() {
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Tasks & Workers (${st.tasks.size})"))
             if (st.tasks.isEmpty()) {
-                addView(Ui5.body(this@ProjectWorkspaceActivity, "No tasks yet. Approve your specification in PM Chat and generate a plan."))
+                addView(Ui5.body(this@ProjectWorkspaceActivity, "No tasks yet. Follow the Step guide above to approve your spec and generate a plan."))
             }
             for (t in st.tasks) {
                 val agent = cfg.agentTemplates.firstOrNull { it.id == t.ownerAgentId }
@@ -393,10 +490,11 @@ class ProjectWorkspaceActivity : Activity() {
 
     private fun inspectChangedFilesDialog(taskId: String, files: List<String>) {
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listBox.addView(Ui5.body(this, "Tap any file below to read or edit its contents:"))
         for (rel in files) {
             listBox.addView(Ui5.button(this, rel) { openFileDialog(rel) })
         }
-        Ui5.sheetDialog(this, "$taskId — Changed Files", listBox)
+        Ui5.sheetDialog(this, "$taskId — Changed Files (${files.size})", listBox, "Close")
     }
 
     private fun taskActionsDialog(taskId: String) {
@@ -440,8 +538,9 @@ class ProjectWorkspaceActivity : Activity() {
             for (rel in files.take(40)) {
                 addView(Ui5.button(this@ProjectWorkspaceActivity, rel) { openFileDialog(rel) })
             }
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Export Project as ZIP", primary = files.isNotEmpty()) { exportProjectZip() })
             addView(Ui5.button(this@ProjectWorkspaceActivity, "New File") { createOrEditFileDialog("", "") })
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Local Syntax Validation", primary = true) {
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Local Syntax Validation") {
                 val res = backend.runCommand(store.filesDir, "check-syntax")
                 val msg = res.stdout + (if (res.stderr.isNotBlank()) "\n${res.stderr}" else "")
                 Ui5.sheetDialog(this@ProjectWorkspaceActivity, if (res.ok) "Validation Passed" else "Validation Issues", Ui5.body(this@ProjectWorkspaceActivity, msg, role = "mono", color = "text"))
@@ -585,5 +684,6 @@ class ProjectWorkspaceActivity : Activity() {
     companion object {
         const val EXTRA_PROJECT_ID = "project_id"
         private const val STATE_TAB = "active_tab"
+        private const val REQ_EXPORT_ZIP = 4301
     }
 }

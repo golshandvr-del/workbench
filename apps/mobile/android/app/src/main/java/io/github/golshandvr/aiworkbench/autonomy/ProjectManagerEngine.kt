@@ -212,7 +212,7 @@ class ProjectManagerEngine(
         val enabledSkills = cfg.skills.filter { it.enabled }
 
         val planPrompt = buildString {
-            appendLine("Create a concise, dependency-aware development plan for this approved specification.")
+            appendLine("Create a complete, end-to-end, dependency-aware development plan (3 to 6 concrete tasks) covering project structure, core logic, UI/entry point, and validation/docs — do NOT stop at a single setup task.")
             appendLine()
             appendLine(st.spec.toMarkdown())
             appendLine("Available workers:")
@@ -475,8 +475,6 @@ class ProjectManagerEngine(
             }
         }
 
-        val finalState = projectStore.load()
-        projectStore.syncMarkdownArtifacts(finalState, backend)
         val report = buildString {
             appendLine("Autonomous cycle finished.")
             appendLine("- Accepted tasks: ${completed.size} (${completed.joinToString(", ").ifEmpty { "none" }})")
@@ -484,7 +482,124 @@ class ProjectManagerEngine(
             appendLine("- Pending approvals: ${waitingApprovals.size}")
             appendLine("- Merged files: ${allMergedFiles.distinct().size}")
         }
+        val finalState = if (completed.isNotEmpty() || failed.isNotEmpty()) {
+            val chatSummary = buildString {
+                if (completed.isNotEmpty()) {
+                    appendLine("Completed ${completed.size} task(s): ${completed.joinToString(", ")}.")
+                    if (allMergedFiles.isNotEmpty()) {
+                        appendLine("Files created/updated (${allMergedFiles.distinct().size}): ${allMergedFiles.distinct().take(10).joinToString(", ")}.")
+                    }
+                    append("Next: inspect the files, export a ZIP, or tap 'Plan Next Phase' if more features remain.")
+                } else {
+                    append("Cycle stopped with ${failed.size} failed task(s). Check AI Team for error details and retry or adjust instructions.")
+                }
+            }
+            projectStore.update { cur ->
+                cur.copy(
+                    conversations = cur.conversations + ChatMessage(
+                        id = "MSG-${UUID.randomUUID().toString().take(8)}",
+                        role = "manager",
+                        content = chatSummary,
+                        timestamp = State.nowUtc(),
+                    ),
+                )
+            }
+        } else projectStore.load()
+        projectStore.syncMarkdownArtifacts(finalState, backend)
         return OrchestrationRunSummary(completed, failed, waitingApprovals, allMergedFiles.distinct(), report)
+    }
+
+    /** Plans the next wave of tasks based on the approved spec, existing completed tasks, and current workspace files. */
+    fun planNextPhase(focusNote: String = ""): List<AutonomousTask> {
+        val st = projectStore.load()
+        if (!st.spec.approved) throw ModelError("Approve the Project Specification first.")
+        val cfg = configStore.load()
+        val (provider, profile) = resolveManagerModel()
+        val enabledAgents = cfg.agentTemplates.filter { it.enabled }
+        val enabledSkills = cfg.skills.filter { it.enabled }
+        val existingFiles = backend.listFiles(projectStore.filesDir)
+        val existingIds = st.tasks.map { it.id }.toSet()
+        val nextNum = st.tasks.size + 1
+
+        val prompt = buildString {
+            appendLine("Plan the NEXT phase of concrete tasks to finish remaining features of this approved project.")
+            appendLine("Start task IDs at T$nextNum. Do NOT repeat already completed tasks.")
+            if (focusNote.isNotBlank()) appendLine("User focus request: $focusNote")
+            appendLine()
+            appendLine(st.spec.toMarkdown())
+            appendLine("Already completed tasks:")
+            st.tasks.forEach { t -> appendLine("- ${t.id} (${t.status.wire}): ${t.title}") }
+            appendLine()
+            appendLine("Current workspace files (${existingFiles.size}): ${existingFiles.take(30).joinToString(", ")}")
+            appendLine()
+            appendLine("Available workers:")
+            enabledAgents.forEach { a -> appendLine("- id=${a.id} name=${a.name} role=${a.role}") }
+            appendLine()
+            appendLine("Respond with strict JSON: {\"tasks\": [{\"id\": \"T$nextNum\", \"title\": \"...\", \"description\": \"...\", \"expected_output\": \"...\", \"owner_agent_id\": \"tpl-developer\", \"priority\": 80, \"depends_on\": [], \"acceptance_criteria\": [\"...\"], \"required_files\": [\"...\"], \"allowed_paths\": [\"*\"], \"attached_skill_ids\": [\"skill-safe-edits\"], \"validation_command\": \"check-syntax\"}]}")
+        }
+
+        val resp = gateway.complete(
+            provider = provider,
+            profile = profile,
+            request = LlmRequest(
+                projectId = st.projectId,
+                agentId = "project-manager",
+                messages = listOf(
+                    LlmMessage("system", "You are an autonomous AI Project Manager. Output strictly valid JSON with a 'tasks' array for the next development phase."),
+                    LlmMessage("user", prompt),
+                ),
+                jsonMode = true,
+            ),
+        )
+        val parsed = parseManagerJson(resp.content)
+        val rawTasks = Json.list(parsed["tasks"])
+        if (rawTasks.isEmpty()) throw ModelError("Project Manager returned no next-phase tasks.")
+
+        val validAgentIds = enabledAgents.map { it.id }.toSet()
+        val defaultDevId = enabledAgents.firstOrNull { it.role == "developer" }?.id ?: enabledAgents.first().id
+        val validSkillIds = enabledSkills.map { it.id }.toSet()
+
+        val newTasks = rawTasks.mapIndexed { idx, raw ->
+            val m = Json.obj(raw)
+            var id = Json.str(m["id"]).ifEmpty { "T${nextNum + idx}" }
+            if (id in existingIds) id = "T${nextNum + idx}"
+            val owner = Json.str(m["owner_agent_id"]).takeIf { it in validAgentIds } ?: defaultDevId
+            val skills = Json.strs(m["attached_skill_ids"]).filter { it in validSkillIds }
+            AutonomousTask(
+                id = id,
+                title = Json.str(m["title"]).ifEmpty { "Task $id" },
+                description = Json.str(m["description"]).ifEmpty { Json.str(m["title"]) },
+                expectedOutput = Json.str(m["expected_output"]),
+                ownerAgentId = owner,
+                status = WorkerTaskStatus.QUEUED,
+                priority = Json.int(m["priority"]).takeIf { it > 0 } ?: (90 - idx * 5),
+                dependsOn = Json.strs(m["depends_on"]),
+                acceptanceCriteria = Json.strs(m["acceptance_criteria"]),
+                requiredFiles = Json.strs(m["required_files"]),
+                allowedPaths = Json.strs(m["allowed_paths"]).ifEmpty { listOf("*") },
+                attachedSkillIds = skills,
+                validationCommand = Json.str(m["validation_command"]).ifEmpty { "check-syntax" },
+                maxRetries = st.autonomyPolicy.maxRetriesPerTask,
+            )
+        }
+
+        val combined = st.tasks + newTasks
+        val cycle = TaskScheduler.detectCycles(combined)
+        if (cycle.isNotEmpty()) throw ModelError("Next-phase plan contains a dependency cycle: ${cycle.joinToString(", ")}")
+
+        val saved = projectStore.update { cur ->
+            val nextUsage = resp.usageRecord?.let { cur.usage + it } ?: cur.usage
+            val ev = ExecutionEvent(
+                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                projectId = cur.projectId,
+                agentId = "project-manager",
+                type = "progress",
+                message = "Planned next phase with ${newTasks.size} new task(s)",
+            )
+            cur.copy(tasks = combined, usage = nextUsage, events = cur.events + ev)
+        }
+        projectStore.syncMarkdownArtifacts(saved, backend)
+        return newTasks
     }
 
     /** Manual control actions from the AI Team monitoring screen. */
