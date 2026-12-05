@@ -424,6 +424,65 @@ class AutonomyPlatformTest {
         assertTrue(File(reopenedStore.filesDir, "CHANGELOG.md").isFile)
     }
 
+
+    @Test
+    fun `anthropic and gemini adapters format multi-turn tool results and mission bridge maps workers`() {
+        val secrets = InMemorySecretStore().apply {
+            put("p-ant", "sk-ant-123456789012345")
+            put("p-gem", "AIzaSyTest1234567890123456789")
+        }
+        val history = listOf(
+            LlmMessage("user", "Inspect files"),
+            LlmMessage("assistant", "", toolCalls = listOf(LlmToolCall("tc_1", "list_files", "{}"))),
+            LlmMessage("tool", "src/App.kt", toolCallId = "tc_1", toolName = "list_files"),
+        )
+        val antReq = AnthropicAdapter().buildRequest(
+            ProviderConnection("p-ant", "Anthropic", ApiFormat.ANTHROPIC, "https://api.anthropic.com/v1"),
+            ModelProfile("m-ant", "Claude", "p-ant", "claude-3-5-sonnet"),
+            secrets.get("p-ant")!!,
+            LlmRequest("proj", messages = history),
+        )
+        assertTrue(antReq.body!!.contains("tool_use"))
+        assertTrue(antReq.body.contains("tool_result"))
+        assertTrue(antReq.body.contains("tc_1"))
+
+        val gemReq = GeminiAdapter().buildRequest(
+            ProviderConnection("p-gem", "Gemini", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta"),
+            ModelProfile("m-gem", "Gemini", "p-gem", "gemini-2.5-flash"),
+            secrets.get("p-gem")!!,
+            LlmRequest("proj", messages = history),
+        )
+        assertTrue(gemReq.body!!.contains("functionCall"))
+        assertTrue(gemReq.body.contains("functionResponse"))
+        assertTrue(gemReq.body.contains("list_files"))
+
+        val cfg = GlobalConfigStore.defaultConfig()
+        val st = ProjectAutonomousState(
+            projectId = "demo",
+            spec = ProjectSpec(title = "Demo", summary = "Demo app", approved = true),
+            tasks = listOf(
+                AutonomousTask("T1", "Design", "d", ownerAgentId = "tpl-architect", status = WorkerTaskStatus.ACCEPTED),
+                AutonomousTask("T2", "Build", "d", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.RUNNING, dependsOn = listOf("T1")),
+            ),
+        )
+        val model = AutonomyMissionBridge.buildMissionModel(st, cfg)
+        assertEquals(2, Json.list(model["lanes"]).size)
+    }
+
+    @Test
+    fun `local git manager checks out prior snapshot commit cleanly`() {
+        val projDir = tmp.newFolder("checkout-proj")
+        val backend = AndroidLocalExecutionBackend()
+        val git = LocalGitManager(projDir, backend)
+        backend.writeFile(git.mainFilesDir, "main.kt", "val v = 1\n")
+        val c1 = git.recordLocalCommit("aiwb/main", "initial")
+        backend.writeFile(git.mainFilesDir, "main.kt", "val v = 2\n")
+        git.recordLocalCommit("aiwb/main", "second")
+        assertEquals("val v = 2\n", backend.readFile(git.mainFilesDir, "main.kt"))
+        git.checkoutCommit(c1.sha)
+        assertEquals("val v = 1\n", backend.readFile(git.mainFilesDir, "main.kt"))
+    }
+
     private fun openAiContent(content: String): String = StrictJson.stringify(
         linkedMapOf<String, Any?>(
             "choices" to listOf(linkedMapOf("message" to linkedMapOf("role" to "assistant", "content" to content), "finish_reason" to "stop")),

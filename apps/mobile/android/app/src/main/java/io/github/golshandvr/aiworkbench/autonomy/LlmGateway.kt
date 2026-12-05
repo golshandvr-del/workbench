@@ -311,8 +311,34 @@ class AnthropicAdapter : ProviderAdapter {
 
         val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
         val nonSystem = req.messages.filter { it.role != "system" }.map { m ->
-            val role = if (m.role == "tool") "user" else m.role
-            linkedMapOf<String, Any?>("role" to role, "content" to m.content)
+            when {
+                m.role == "tool" && m.toolCallId != null -> linkedMapOf<String, Any?>(
+                    "role" to "user",
+                    "content" to listOf(
+                        linkedMapOf<String, Any?>(
+                            "type" to "tool_result",
+                            "tool_use_id" to m.toolCallId,
+                            "content" to m.content,
+                        ),
+                    ),
+                )
+                m.role == "assistant" && m.toolCalls.isNotEmpty() -> {
+                    val blocks = ArrayList<Any?>()
+                    if (m.content.isNotBlank()) blocks.add(linkedMapOf("type" to "text", "text" to m.content))
+                    for (tc in m.toolCalls) {
+                        blocks.add(
+                            linkedMapOf<String, Any?>(
+                                "type" to "tool_use",
+                                "id" to tc.id,
+                                "name" to tc.name,
+                                "input" to tc.argumentsObj(),
+                            ),
+                        )
+                    }
+                    linkedMapOf<String, Any?>("role" to "assistant", "content" to blocks)
+                }
+                else -> linkedMapOf<String, Any?>("role" to (if (m.role == "tool") "user" else m.role), "content" to m.content)
+            }
         }
         val payload: Obj = linkedMapOf(
             "model" to profile.modelId,
@@ -381,8 +407,38 @@ class GeminiAdapter : ProviderAdapter {
 
         val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
         val contents = req.messages.filter { it.role != "system" }.map { m ->
-            val role = if (m.role == "assistant") "model" else "user"
-            linkedMapOf<String, Any?>("role" to role, "parts" to listOf(linkedMapOf("text" to m.content)))
+            when {
+                m.role == "tool" && !m.toolName.isNullOrBlank() -> linkedMapOf<String, Any?>(
+                    "role" to "user",
+                    "parts" to listOf(
+                        linkedMapOf<String, Any?>(
+                            "functionResponse" to linkedMapOf<String, Any?>(
+                                "name" to m.toolName,
+                                "response" to linkedMapOf<String, Any?>("result" to m.content),
+                            ),
+                        ),
+                    ),
+                )
+                m.role == "assistant" && m.toolCalls.isNotEmpty() -> {
+                    val parts = ArrayList<Any?>()
+                    if (m.content.isNotBlank()) parts.add(linkedMapOf("text" to m.content))
+                    for (tc in m.toolCalls) {
+                        parts.add(
+                            linkedMapOf<String, Any?>(
+                                "functionCall" to linkedMapOf<String, Any?>(
+                                    "name" to tc.name,
+                                    "args" to tc.argumentsObj(),
+                                ),
+                            ),
+                        )
+                    }
+                    linkedMapOf<String, Any?>("role" to "model", "parts" to parts)
+                }
+                else -> linkedMapOf<String, Any?>(
+                    "role" to (if (m.role == "assistant") "model" else "user"),
+                    "parts" to listOf(linkedMapOf("text" to m.content)),
+                )
+            }
         }
         val payload: Obj = linkedMapOf(
             "contents" to contents,

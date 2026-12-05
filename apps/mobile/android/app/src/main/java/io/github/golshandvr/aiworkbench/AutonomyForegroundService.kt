@@ -59,6 +59,7 @@ class AutonomyForegroundService : Service() {
             try {
                 val engine = AutonomyRuntimeHolder.engineFor(this, projectId)
                 engine.runAutonomousCycle(approvedActions = approved, cancelFlag = cancelFlag) { ev ->
+                    AutonomyRuntimeHolder.recordLiveStatus(projectId, ev.message)
                     updateNotification(projectId, ev.message.take(100))
                 }
             } catch (e: Exception) {

@@ -12,10 +12,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared runtime coordinator for the Android autonomous platform (ADR-010).
+ * Shared runtime coordinator for the Android autonomous platform (ADR-010, v4.1.0).
  */
 object AutonomyRuntimeHolder {
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val liveStatuses = ConcurrentHashMap<String, String>()
     private val backend = AndroidLocalExecutionBackend()
 
     fun projectsRoot(context: Context): File = File(context.applicationContext.filesDir, "projects").apply { mkdirs() }
@@ -50,18 +51,27 @@ object AutonomyRuntimeHolder {
 
     fun isRunning(projectId: String): Boolean = cancelFlags.containsKey(projectId)
 
+    fun liveStatus(projectId: String): String = liveStatuses[projectId].orEmpty()
+
+    fun recordLiveStatus(projectId: String, message: String) {
+        liveStatuses[projectId] = message.take(140)
+    }
+
     fun beginRun(projectId: String): AtomicBoolean {
         val flag = AtomicBoolean(false)
         cancelFlags[projectId] = flag
+        liveStatuses[projectId] = "Starting autonomous workers…"
         return flag
     }
 
     fun cancelProject(projectId: String) {
         cancelFlags[projectId]?.set(true)
+        liveStatuses[projectId] = "Cancelling active workers…"
         backend.cancelActiveProcess()
     }
 
     fun endRun(projectId: String) {
         cancelFlags.remove(projectId)
+        liveStatuses.remove(projectId)
     }
 }

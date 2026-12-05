@@ -169,11 +169,12 @@ class MainActivity : Activity() {
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
         card(getString(R.string.home_caps)) {
             addView(Ui5.body(this@MainActivity, getString(R.string.home_lead)))
-            addView(Ui5.body(
-                this@MainActivity,
-                "APIs: ${cfg.providers.size} · Models: ${cfg.modelProfiles.size} · Workers: ${cfg.agentTemplates.count { it.enabled }} · Mode: ${cfg.defaultPolicy.level.wire.uppercase()}",
-                role = "mono",
-            ))
+            addView(Ui5.statRow(this@MainActivity, listOf(
+                "${cfg.providers.size}" to "APIS",
+                "${cfg.modelProfiles.size}" to "MODELS",
+                "${cfg.agentTemplates.count { it.enabled }}" to "WORKERS",
+            )))
+            addView(Ui5.badge(this@MainActivity, "MODE: ${cfg.defaultPolicy.level.wire}", "active"))
             if (last != null) {
                 val st = AutonomyRuntimeHolder.projectStore(this@MainActivity, last).load()
                 val activeCount = st.tasks.count { it.status.isActive() }

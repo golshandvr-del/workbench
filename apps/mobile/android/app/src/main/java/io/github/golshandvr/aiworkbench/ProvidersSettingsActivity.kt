@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -21,13 +20,25 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Phone-first configuration screen for API Provider Connections, Model Profiles,
- * and global Automation Policy (ADR-010).
+ * Phone-first configuration screen for API Provider Connections (with 1-tap presets),
+ * Model Profiles, and editable Automation Policy (ADR-010, upgraded v4.1.0).
  */
 class ProvidersSettingsActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var root: LinearLayout
+
+    private data class ProviderPreset(val name: String, val format: ApiFormat, val baseUrl: String, val sampleModel: String)
+
+    private val presets = listOf(
+        ProviderPreset("OpenAI", ApiFormat.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-4o-mini"),
+        ProviderPreset("Anthropic", ApiFormat.ANTHROPIC, "https://api.anthropic.com/v1", "claude-3-5-sonnet-latest"),
+        ProviderPreset("Google Gemini", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
+        ProviderPreset("OpenRouter", ApiFormat.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", "anthropic/claude-3.5-sonnet"),
+        ProviderPreset("DeepSeek", ApiFormat.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1", "deepseek-chat"),
+        ProviderPreset("Groq", ApiFormat.OPENAI_COMPATIBLE, "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        ProviderPreset("Ollama (Local LAN)", ApiFormat.OPENAI_COMPATIBLE, "http://192.168.1.10:11434/v1", "qwen2.5-coder:7b"),
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
@@ -63,13 +74,21 @@ class ProvidersSettingsActivity : Activity() {
                 addView(Ui5.body(this@ProvidersSettingsActivity, getString(R.string.providers_empty)))
             }
             for (p in cfg.providers) {
-                val hasKey = if (vault.has(p.id)) "Key stored (Keystore)" else "No key"
-                addView(Ui5.title(this@ProvidersSettingsActivity, "${p.name} (${p.format.wire})"))
-                addView(Ui5.body(this@ProvidersSettingsActivity, "${p.baseUrl}\nStatus: ${p.status} · $hasKey", role = "mono"))
+                val tone = when (p.status) {
+                    "ok" -> "ok"
+                    "error" -> "err"
+                    else -> "muted"
+                }
+                val hasKey = if (vault.has(p.id)) "Keystore AES-256" else "No key"
+                addView(Ui5.badge(this@ProvidersSettingsActivity, "${p.status} · ${p.format.wire} · $hasKey", tone))
+                addView(Ui5.title(this@ProvidersSettingsActivity, p.name))
+                addView(Ui5.body(this@ProvidersSettingsActivity, p.baseUrl + (if (p.lastError.isNotBlank()) "\n${p.lastError}" else ""), role = "mono"))
                 addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.provider_test)) { testProvider(p) })
                 addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.provider_delete)) { deleteProvider(p.id) })
+                addView(Ui5.divider(this@ProvidersSettingsActivity))
             }
-            addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.provider_add), primary = true) { addProviderDialog() })
+            addView(Ui5.button(this@ProvidersSettingsActivity, "Quick Add from Preset", primary = true) { presetPickerDialog() })
+            addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.provider_add)) { addProviderDialog(null) })
         })
 
         // 2. Model Profiles
@@ -80,56 +99,68 @@ class ProvidersSettingsActivity : Activity() {
             }
             for (m in cfg.modelProfiles) {
                 val pName = cfg.providers.firstOrNull { it.id == m.providerId }?.name ?: m.providerId
-                val isDefaultPm = if (cfg.defaultManagerProfileId == m.id) " · [Default PM]" else ""
-                addView(Ui5.title(this@ProvidersSettingsActivity, "${m.displayName}$isDefaultPm"))
+                val isDefaultPm = cfg.defaultManagerProfileId == m.id
+                if (isDefaultPm) addView(Ui5.badge(this@ProvidersSettingsActivity, "DEFAULT PROJECT MANAGER", "active"))
+                addView(Ui5.title(this@ProvidersSettingsActivity, m.displayName))
                 addView(Ui5.body(this@ProvidersSettingsActivity, "Provider: $pName · Model: ${m.modelId} · MaxTokens: ${m.maxTokens}", role = "mono"))
-                addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_set_pm)) {
-                    AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update { it.copy(defaultManagerProfileId = m.id) }
-                    render()
-                })
+                if (!isDefaultPm) {
+                    addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_set_pm)) {
+                        AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update { it.copy(defaultManagerProfileId = m.id) }
+                        render()
+                    })
+                }
                 addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_delete)) { deleteModel(m.id) })
+                addView(Ui5.divider(this@ProvidersSettingsActivity))
             }
             addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_add), primary = true) { addModelDialog() })
         })
 
-        // 3. Automation Policy
+        // 3. Automation Policy & Limits
         root.addView(Ui5.card(this).apply {
             val pol = cfg.defaultPolicy
             addView(Ui5.caps(this@ProvidersSettingsActivity, getString(R.string.policy_caps)))
-            addView(Ui5.title(this@ProvidersSettingsActivity, "Autonomy level: ${pol.level.wire.uppercase()}"))
-            addView(Ui5.body(this@ProvidersSettingsActivity, "Parallel workers: ${pol.maxParallelWorkers} · Budget limit: \$${"%.2f".format(pol.maxBudgetUsd)} · Max retries: ${pol.maxRetriesPerTask}"))
+            addView(Ui5.statRow(this@ProvidersSettingsActivity, listOf(
+                pol.level.wire.uppercase() to "AUTONOMY",
+                "${pol.maxParallelWorkers}" to "PARALLEL",
+                "\$${"%.2f".format(pol.maxBudgetUsd)}" to "BUDGET CAP",
+            )))
             for (lvl in AutonomyLevel.entries) {
-                addView(Ui5.button(this@ProvidersSettingsActivity, "Set ${lvl.wire.uppercase()}", primary = pol.level == lvl) {
+                addView(Ui5.button(this@ProvidersSettingsActivity, "Mode: ${lvl.wire.uppercase()}", primary = pol.level == lvl) {
                     AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update {
                         it.copy(defaultPolicy = it.defaultPolicy.copy(level = lvl))
                     }
                     render()
                 })
             }
+            addView(Ui5.button(this@ProvidersSettingsActivity, "Edit Parallel Workers & Budget Cap") { editLimitsDialog() })
         })
     }
 
-    private fun addProviderDialog() {
-        val nameInput = EditText(this).apply { hint = "Provider name (e.g. OpenAI, OpenRouter, Ollama)" }
-        val urlInput = EditText(this).apply {
-            hint = "Base URL (e.g. https://api.openai.com/v1)"
-            setText("https://api.openai.com/v1")
-        }
-        val keyInput = EditText(this).apply {
-            hint = "API Key (encrypted in Android Keystore)"
+    private fun presetPickerDialog() {
+        val labels = presets.map { "${it.name} (${it.format.wire})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Choose API Provider Preset")
+            .setItems(labels) { _, which -> addProviderDialog(presets[which]) }
+            .show()
+    }
+
+    private fun addProviderDialog(preset: ProviderPreset?) {
+        val nameInput = Ui5.input(this, "Provider name", preset?.name ?: "")
+        val urlInput = Ui5.input(this, "Base URL", preset?.baseUrl ?: "https://api.openai.com/v1")
+        val keyInput = Ui5.input(this, "API Key (encrypted in Android Keystore)").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val formatSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@ProvidersSettingsActivity, android.R.layout.simple_spinner_dropdown_item, ApiFormat.entries.map { it.wire })
+            if (preset != null) setSelection(ApiFormat.entries.indexOf(preset.format))
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@ProvidersSettingsActivity, 16)
-            setPadding(p, p, p, p)
+            val p = Ui5.dp(this@ProvidersSettingsActivity, 16); setPadding(p, p, p, p)
             addView(nameInput); addView(formatSpinner); addView(urlInput); addView(keyInput)
         }
         AlertDialog.Builder(this)
-            .setTitle(R.string.provider_add)
+            .setTitle(preset?.let { "Add ${it.name}" } ?: getString(R.string.provider_add))
             .setView(box)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 val name = nameInput.text.toString().trim()
@@ -141,11 +172,45 @@ class ProvidersSettingsActivity : Activity() {
                 }
                 val id = "prov-${UUID.randomUUID().toString().take(8)}"
                 val fmt = ApiFormat.entries[formatSpinner.selectedItemPosition]
-                if (key.isNotEmpty()) {
-                    AutonomyRuntimeHolder.secretVault(this).put(id, key)
-                }
+                if (key.isNotEmpty()) AutonomyRuntimeHolder.secretVault(this).put(id, key)
                 AutonomyRuntimeHolder.configStore(this).update { cfg ->
-                    cfg.copy(providers = cfg.providers + ProviderConnection(id = id, name = name, format = fmt, baseUrl = url))
+                    val nextProviders = cfg.providers + ProviderConnection(id = id, name = name, format = fmt, baseUrl = url)
+                    val nextProfiles = if (preset != null) {
+                        val mp = ModelProfile("prof-${UUID.randomUUID().toString().take(8)}", "${preset.name} Default", id, preset.sampleModel)
+                        cfg.modelProfiles + mp
+                    } else cfg.modelProfiles
+                    val nextPm = cfg.defaultManagerProfileId.ifEmpty { nextProfiles.firstOrNull()?.id ?: "" }
+                    cfg.copy(providers = nextProviders, modelProfiles = nextProfiles, defaultManagerProfileId = nextPm)
+                }
+                render()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun editLimitsDialog() {
+        val pol = AutonomyRuntimeHolder.configStore(this).load().defaultPolicy
+        val parIn = Ui5.input(this, "Max parallel workers (1-4)", pol.maxParallelWorkers.toString()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val budIn = Ui5.input(this, "Max budget USD (e.g. 5.00)", pol.maxBudgetUsd.toString()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val retIn = Ui5.input(this, "Max retries per task (0-5)", pol.maxRetriesPerTask.toString()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui5.dp(this@ProvidersSettingsActivity, 16); setPadding(p, p, p, p)
+            addView(parIn); addView(budIn); addView(retIn)
+        }
+        AlertDialog.Builder(this).setTitle("Automation Limits").setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val par = parIn.text.toString().toIntOrNull()?.coerceIn(1, 4) ?: pol.maxParallelWorkers
+                val bud = budIn.text.toString().toDoubleOrNull()?.coerceAtLeast(0.0) ?: pol.maxBudgetUsd
+                val ret = retIn.text.toString().toIntOrNull()?.coerceIn(0, 5) ?: pol.maxRetriesPerTask
+                AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                    cfg.copy(defaultPolicy = cfg.defaultPolicy.copy(maxParallelWorkers = par, maxBudgetUsd = bud, maxRetriesPerTask = ret))
                 }
                 render()
             }
@@ -195,15 +260,14 @@ class ProvidersSettingsActivity : Activity() {
             Toast.makeText(this, "Add a Provider Connection first", Toast.LENGTH_SHORT).show()
             return
         }
-        val displayInput = EditText(this).apply { hint = "Display name (e.g. GPT-4o Manager)" }
-        val modelIdInput = EditText(this).apply { hint = "Model identifier (e.g. gpt-4o-mini, claude-3-5-sonnet)" }
+        val displayInput = Ui5.input(this, "Display name (e.g. Claude Reviewer)")
+        val modelIdInput = Ui5.input(this, "Model ID (e.g. gpt-4o-mini, claude-3-5-sonnet)")
         val providerSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@ProvidersSettingsActivity, android.R.layout.simple_spinner_dropdown_item, cfg.providers.map { it.name })
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@ProvidersSettingsActivity, 16)
-            setPadding(p, p, p, p)
+            val p = Ui5.dp(this@ProvidersSettingsActivity, 16); setPadding(p, p, p, p)
             addView(providerSpinner); addView(displayInput); addView(modelIdInput)
         }
         AlertDialog.Builder(this)

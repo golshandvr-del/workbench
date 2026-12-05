@@ -1,5 +1,15 @@
 # AI Workbench Mobile — Changelog
 
+## [4.1.0] - 2026-12-05
+
+### Technical & Visual Polish — Live Streaming, Embedded Mission Map & Multi-Turn Tool Wire Fixes
+- **Phone-first visual system (`Ui5.kt`):** Added high-contrast Midnight/Daylight rounded inputs (`Ui5.input`), color-coded status pill badges (`Ui5.badge`), KPI metric tiles (`Ui5.statRow`), horizontal progress bars (`Ui5.progressBar`), chat bubbles (`Ui5.chatBubble`), and hairline dividers.
+- **Live Streaming & Auto-Refreshing Workspace (`ProjectWorkspaceActivity.kt`):** Project Manager chat now renders phone-first chat bubbles with live token streaming; the AI Team tab embeds a live `MissionMapView` canvas via `AutonomyMissionBridge`, auto-polls live background worker status from `AutonomyForegroundService`, and shows real-time KPI progress.
+- **Full Files & Git Controls:** Create/edit workspace files directly on phone, create/switch safe project branches, and tap any local snapshot commit to restore it.
+- **1-Tap Provider Presets & Limits (`ProvidersSettingsActivity.kt`):** Quick-add presets for OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, and Ollama LAN, plus editable parallel worker caps, budget limits, and retry limits.
+- **Multi-turn tool wire bug fixes (`LlmGateway.kt`):** Fixed `AnthropicAdapter` (`tool_use` / `tool_result` blocks with `tool_use_id`) and `GeminiAdapter` (`functionCall` / `functionResponse` parts) so multi-turn worker tool loops conform strictly to each provider's native API schema.
+- **Tests:** Expanded `AutonomyPlatformTest` (138 total tests passing across both Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.0.0] - 2026-12-05
 
 ### Autonomous, Local-First, Multi-Agent Android Development Platform (ADR-010)
