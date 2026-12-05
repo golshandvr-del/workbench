@@ -18,6 +18,7 @@ import android.widget.Toast
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
 import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthAudit
+import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
 import java.io.File
@@ -249,6 +250,15 @@ class ProjectWorkspaceActivity : Activity() {
                     addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 1/5 · CONNECT AI", "warn"))
                     addView(Ui5.body(this@ProjectWorkspaceActivity, "Add at least 1 API provider and model profile. One model automatically powers both the Project Manager and all Workers.", color = "text"))
                     addView(Ui5.button(this@ProjectWorkspaceActivity, "Configure API & Model", primary = true) {
+                        startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
+                    })
+                }
+                !isRunning && cfg.providers.filter { it.enabled }.all { it.quota.isInCooldown() } -> {
+                    val soonestReset = cfg.providers.filter { it.enabled }.minOfOrNull { it.quota.effectiveResetMs() } ?: 0L
+                    val countdown = QuotaParser.formatCountdown(soonestReset)
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "API QUOTA LIMIT REACHED · RESETS IN $countdown", "err"))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, "All configured API providers hit their rate limit. Add a free backup API (e.g. Groq or Gemini) so Auto-Failover continues immediately, or wait for the reset.", color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Add Backup API / Check Quota", primary = true) {
                         startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
                     })
                 }

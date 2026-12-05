@@ -34,7 +34,17 @@ object AutonomyRuntimeHolder {
     fun gitManager(context: Context, projectId: String): LocalGitManager =
         LocalGitManager(File(projectsRoot(context), projectId).apply { mkdirs() }, backend)
 
-    fun gateway(context: Context): LlmGateway = LlmGateway(secretVault(context))
+    fun gateway(context: Context): LlmGateway {
+        val cfgStore = configStore(context)
+        return LlmGateway(
+            secrets = secretVault(context),
+            onQuotaUpdated = { providerId, quota ->
+                cfgStore.update { cfg ->
+                    cfg.copy(providers = cfg.providers.map { p -> if (p.id == providerId) p.copy(quota = quota) else p })
+                }
+            },
+        )
+    }
 
     fun localBackend(): AndroidLocalExecutionBackend = backend
 

@@ -100,6 +100,8 @@ class WorkerRuntime(
         provider: ProviderConnection,
         profile: ModelProfile,
         allSkills: List<SkillDefinition>,
+        fallbackCandidates: List<Pair<ProviderConnection, ModelProfile>> = listOf(provider to profile),
+        economyMode: Boolean = true,
         approvedActions: Set<PermissionAction> = emptySet(),
         cancelFlag: AtomicBoolean = AtomicBoolean(false),
         onEvent: ((ExecutionEvent) -> Unit)? = null,
@@ -129,7 +131,8 @@ class WorkerRuntime(
         val brief = buildTaskBrief(state, task.copy(attemptId = attemptId), agent, allSkills, ws.rootDir)
         val permEngine = PermissionEngine(state.autonomyPolicy, approvedActions)
         val messages = ArrayList<LlmMessage>()
-        messages.add(LlmMessage("system", brief.agentInstructions + "\n\nUse the provided workspace tools to inspect, write, validate, and then call complete_task."))
+        val ecoHint = if (economyMode) "\n\nECONOMY MODE: Minimize API round-trips — batch multiple write_file calls in a single turn whenever possible, avoid unnecessary list_files/read_file calls for specs already shown in the brief, then run run_validation and complete_task." else ""
+        messages.add(LlmMessage("system", brief.agentInstructions + "\n\nUse the provided workspace tools to inspect, write, validate, and then call complete_task." + ecoHint))
         messages.add(LlmMessage("user", brief.renderPrompt()))
 
         val toolSpecs = buildToolSpecs(brief.allowedTools)
@@ -148,9 +151,8 @@ class WorkerRuntime(
                     )
                 }
 
-                val resp = gateway.complete(
-                    provider = provider,
-                    profile = profile,
+                val (resp, _) = gateway.completeWithFailover(
+                    candidates = fallbackCandidates.ifEmpty { listOf(provider to profile) },
                     request = LlmRequest(
                         projectId = state.projectId,
                         taskId = task.id,
@@ -159,6 +161,9 @@ class WorkerRuntime(
                         messages = messages,
                         tools = toolSpecs,
                     ),
+                    onFailover = { from, to, reason ->
+                        emit("progress", "Auto-failover: ${from.name} -> ${to.name} ($reason)")
+                    },
                 )
 
                 resp.usageRecord?.let { usageRecords.add(it) }

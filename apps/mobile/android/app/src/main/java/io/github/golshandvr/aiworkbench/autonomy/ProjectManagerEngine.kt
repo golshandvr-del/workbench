@@ -45,6 +45,22 @@ class ProjectManagerEngine(
 ) {
     private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
 
+    fun resolveManagerCandidates(): List<Pair<ProviderConnection, ModelProfile>> {
+        val cfg = configStore.load()
+        val st = projectStore.load()
+        val profileId = st.managerModelProfileId.ifEmpty { cfg.defaultManagerProfileId }
+        val candidates = ProviderRouter.buildCandidates(cfg, profileId)
+        if (candidates.isEmpty()) throw ModelError("No enabled Model Profile configured for the Project Manager. Configure an API provider and model profile in Settings.")
+        return candidates
+    }
+
+    fun resolveWorkerCandidates(agent: AgentTemplate): List<Pair<ProviderConnection, ModelProfile>> {
+        val cfg = configStore.load()
+        val candidates = ProviderRouter.buildCandidates(cfg, agent.modelProfileId)
+        if (candidates.isEmpty()) throw ModelError("No enabled Model Profile configured for worker '${agent.name}'.")
+        return candidates
+    }
+
     /** Resolves the configured Project Manager (ProviderConnection, ModelProfile). */
     fun resolveManagerModel(): Pair<ProviderConnection, ModelProfile> {
         val cfg = configStore.load()
@@ -80,7 +96,7 @@ class ProjectManagerEngine(
     ): ManagerChatTurnResult {
         val trimmed = userText.trim()
         if (trimmed.isEmpty()) throw ModelError("Message cannot be empty")
-        val (provider, profile) = resolveManagerModel()
+        val managerCandidates = resolveManagerCandidates()
 
         val userMsg = ChatMessage(
             id = "MSG-${UUID.randomUUID().toString().take(8)}",
@@ -102,9 +118,8 @@ class ProjectManagerEngine(
             messages.add(LlmMessage(if (m.role == "manager") "assistant" else "user", m.content))
         }
 
-        val resp = gateway.complete(
-            provider = provider,
-            profile = profile,
+        val (resp, _) = gateway.completeWithFailover(
+            candidates = managerCandidates,
             request = LlmRequest(
                 projectId = stateBefore.projectId,
                 agentId = "project-manager",
@@ -344,7 +359,8 @@ class ProjectManagerEngine(
                     pool.submit(Callable {
                         val agent = agentMap[task.ownerAgentId]
                             ?: throw ModelError("Agent '${task.ownerAgentId}' not found")
-                        val (provider, profile) = resolveWorkerModel(agent)
+                        val candidates = resolveWorkerCandidates(agent)
+                        val (provider, profile) = candidates.first()
                         workerRuntime.executeTask(
                             state = stRunning,
                             task = task,
@@ -352,6 +368,8 @@ class ProjectManagerEngine(
                             provider = provider,
                             profile = profile,
                             allSkills = cfg.skills,
+                            fallbackCandidates = candidates,
+                            economyMode = cfg.economyMode,
                             approvedActions = approvedActions,
                             cancelFlag = cancelFlag,
                             onEvent = onEvent,

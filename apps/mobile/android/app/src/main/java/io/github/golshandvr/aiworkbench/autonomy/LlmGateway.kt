@@ -71,6 +71,7 @@ data class LlmResponse(
 enum class LlmErrorKind {
     AUTH_FAILED,
     RATE_LIMITED,
+    INSUFFICIENT_CREDITS,
     TIMEOUT,
     CONTEXT_LENGTH,
     PROVIDER_OUTAGE,
@@ -101,6 +102,7 @@ data class HttpResponseData(
     val statusCode: Int,
     val body: String,
     val streamLines: List<String> = emptyList(),
+    val headers: Map<String, String> = emptyMap(),
 )
 
 interface HttpTransport {
@@ -132,10 +134,10 @@ class UrlConnectionHttpTransport : HttpTransport {
                         line = reader.readLine()
                     }
                 }
-                return HttpResponseData(code, lines.joinToString("\n"), lines)
+                return HttpResponseData(code, lines.joinToString("\n"), lines, extractHeaders(conn))
             }
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            return HttpResponseData(code, body)
+            return HttpResponseData(code, body, emptyList(), extractHeaders(conn))
         } catch (e: SocketTimeoutException) {
             throw LlmException(LlmErrorKind.TIMEOUT, "Request timed out: ${e.message}", retryable = true, cause = e)
         } catch (e: IOException) {
@@ -143,6 +145,14 @@ class UrlConnectionHttpTransport : HttpTransport {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun extractHeaders(conn: HttpURLConnection): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((k, vals) in conn.headerFields.orEmpty()) {
+            if (k != null && !vals.isNullOrEmpty()) out[k.lowercase()] = vals.joinToString(", ")
+        }
+        return out
     }
 }
 
@@ -518,6 +528,7 @@ class LlmGateway(
     private val maxRetries: Int = 2,
     private val sleepFn: (Long) -> Unit = { Thread.sleep(it) },
     private val onUsageRecorded: ((UsageRecord) -> Unit)? = null,
+    private val onQuotaUpdated: ((String, ProviderQuotaStatus) -> Unit)? = null,
 ) {
     private val adapters: Map<ApiFormat, ProviderAdapter> = mapOf(
         ApiFormat.OPENAI_COMPATIBLE to OpenAiCompatibleAdapter(),
@@ -557,6 +568,8 @@ class LlmGateway(
                 }
                 val elapsed = System.currentTimeMillis() - t0
                 if (resp.statusCode !in 200..299) {
+                    val nextQuota = QuotaParser.mergeFromResponse(provider.quota, resp.headers, resp.body, resp.statusCode)
+                    onQuotaUpdated?.invoke(provider.id, nextQuota)
                     val err = classifyHttpError(resp.statusCode, resp.body)
                     recordUsage(request, provider, profile, 0, 0, elapsed, false, err.kind.name)
                     if (err.retryable && attempt < maxRetries) {
@@ -585,6 +598,8 @@ class LlmGateway(
                     latencyMs = elapsed,
                     success = true,
                 )
+                val nextQuota = QuotaParser.mergeFromResponse(provider.quota, resp.headers, resp.body, resp.statusCode, parsed.inputTokens + parsed.outputTokens)
+                onQuotaUpdated?.invoke(provider.id, nextQuota)
                 onUsageRecorded?.invoke(usage)
                 return parsed.copy(latencyMs = elapsed, usageRecord = usage)
             } catch (e: LlmException) {
@@ -602,6 +617,69 @@ class LlmGateway(
             }
         }
         throw lastErr ?: LlmException(LlmErrorKind.PROVIDER_OUTAGE, "Provider call failed after retries")
+    }
+
+    /**
+     * Executes an LLM request with automatic multi-provider failover.
+     * If a provider hits HTTP 429 / 402 / 5xx / timeout / network outage, immediately
+     * switches to the next healthy candidate in priority order without losing work.
+     */
+    fun completeWithFailover(
+        candidates: List<Pair<ProviderConnection, ModelProfile>>,
+        request: LlmRequest,
+        onStreamChunk: ((String) -> Unit)? = null,
+        onFailover: ((from: ProviderConnection, to: ProviderConnection, reason: String) -> Unit)? = null,
+    ): Pair<LlmResponse, Pair<ProviderConnection, ModelProfile>> {
+        if (candidates.isEmpty()) {
+            throw LlmException(LlmErrorKind.CONFIGURATION_ERROR, "No enabled API provider / model profile configured")
+        }
+        var lastError: LlmException? = null
+        for (idx in candidates.indices) {
+            val (prov, prof) = candidates[idx]
+            try {
+                val resp = complete(prov, prof, request, onStreamChunk)
+                return resp to (prov to prof)
+            } catch (e: LlmException) {
+                lastError = e
+                val canFailover = e.kind in setOf(
+                    LlmErrorKind.RATE_LIMITED,
+                    LlmErrorKind.INSUFFICIENT_CREDITS,
+                    LlmErrorKind.PROVIDER_OUTAGE,
+                    LlmErrorKind.TIMEOUT,
+                    LlmErrorKind.NETWORK_ERROR,
+                )
+                if (canFailover && idx + 1 < candidates.size) {
+                    val nextProv = candidates[idx + 1].first
+                    onFailover?.invoke(prov, nextProv, e.message?.take(140) ?: e.kind.name)
+                    continue
+                }
+                throw e
+            }
+        }
+        throw lastError ?: LlmException(LlmErrorKind.PROVIDER_OUTAGE, "All configured API providers failed")
+    }
+
+    /** Probes live quota / credit balance (supports OpenRouter `/auth/key` and standard rate-limit headers). */
+    fun probeQuota(provider: ProviderConnection): ProviderQuotaStatus {
+        val apiKey = secrets.get(provider.id) ?: ""
+        var quota = provider.quota
+        if (provider.baseUrl.contains("openrouter.ai", ignoreCase = true) && apiKey.isNotBlank()) {
+            runCatching {
+                val base = provider.baseUrl.trim().trimEnd('/')
+                val headers = LinkedHashMap<String, String>().apply {
+                    put("Authorization", "Bearer $apiKey")
+                    put("Accept", "application/json")
+                    putAll(provider.customHeaders)
+                }
+                val resp = transport.execute(HttpRequestSpec("GET", "$base/auth/key", headers, connectTimeoutMs = 10_000, readTimeoutMs = 12_000))
+                if (resp.statusCode in 200..299) {
+                    quota = QuotaParser.mergeFromOpenRouterKey(quota, resp.body)
+                    quota = QuotaParser.mergeFromResponse(quota, resp.headers, resp.body, resp.statusCode)
+                }
+            }
+        }
+        onQuotaUpdated?.invoke(provider.id, quota)
+        return quota
     }
 
     data class ConnectionTestResult(val ok: Boolean, val message: String, val discoveredModels: List<String> = emptyList())
@@ -640,7 +718,8 @@ class LlmGateway(
         val lower = body.lowercase()
         return when {
             code == 401 || code == 403 -> LlmException(LlmErrorKind.AUTH_FAILED, "Authentication failed (HTTP $code): $body", code, false)
-            code == 429 -> LlmException(LlmErrorKind.RATE_LIMITED, "Rate limit exceeded (HTTP 429): $body", code, true)
+            code == 402 -> LlmException(LlmErrorKind.INSUFFICIENT_CREDITS, "Insufficient credits (HTTP 402): $body", code, false)
+            code == 429 -> LlmException(LlmErrorKind.RATE_LIMITED, "Rate limit exceeded (HTTP 429): $body", code, retryable = !QuotaParser.isDailyOrHardQuota429(rawBody))
             code == 400 && (lower.contains("context") || lower.contains("token") || lower.contains("too long")) ->
                 LlmException(LlmErrorKind.CONTEXT_LENGTH, "Context length exceeded (HTTP 400): $body", code, false)
             code >= 500 -> LlmException(LlmErrorKind.PROVIDER_OUTAGE, "Provider outage (HTTP $code): $body", code, true)

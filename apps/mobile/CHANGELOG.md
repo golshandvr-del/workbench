@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## [4.6.0] - 2026-12-05
+
+### Smart API Quota Tracker, Auto-Failover & Free-Tier Economy Mode
+- **Real-Time Quota & Credit Tracking (`QuotaManager.kt`, `LlmGateway.kt`):** Captures HTTP rate-limit headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After`) and OpenRouter 429 JSON `metadata.headers` + `/auth/key` credit balances (`limit_remaining`, `usage`).
+- **Automatic Multi-API Failover (`LlmGateway.completeWithFailover`, `ProviderRouter`):** When a provider hits HTTP 429, 402 (insufficient credits), 5xx, or timeout, Workbench marks its exact cooldown reset time and seamlessly switches to the next healthy backup provider/model in priority order — without failing the task or losing work.
+- **Free-Tier Request Saver (Economy Mode):** Enabled by default; instructs workers to batch `write_file` tool calls in fewer turns and avoids wasting retries on daily-quota 429 errors.
+- **API Pool & Quota Control Center (`ProvidersSettingsActivity.kt`, `ProjectWorkspaceActivity.kt`):** Live remaining-quota progress bars, OpenRouter credit display, exact reset countdown (`Resets in Xh Ym`), failover priority promotion, cooldown reset button, and an in-workspace **Add Backup Free API** alert when all APIs are rate-limited.
+- **Tests:** Expanded `AutonomyPlatformTest` (140 total tests passing across Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.5.0] - 2026-12-05
 
 ### Root-Cause Fixes — Syntax Scanner, Silent Circuit Breaker, Missing-Deliverable Nudge & Clear Role Lanes

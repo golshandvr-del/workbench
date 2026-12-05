@@ -141,6 +141,8 @@ data class ProviderConnection(
     val lastTestedAt: String = "",
     val lastError: String = "",
     val enabled: Boolean = true,
+    val priority: Int = 10,
+    val quota: ProviderQuotaStatus = ProviderQuotaStatus(),
 ) {
     fun toMap(): Obj = linkedMapOf(
         "id" to id,
@@ -153,6 +155,8 @@ data class ProviderConnection(
         "last_tested_at" to lastTestedAt,
         "last_error" to lastError,
         "enabled" to enabled,
+        "priority" to priority.toLong(),
+        "quota" to quota.toMap(),
     )
 
     companion object {
@@ -167,6 +171,8 @@ data class ProviderConnection(
             lastTestedAt = Json.str(m["last_tested_at"]),
             lastError = Json.str(m["last_error"]),
             enabled = (m["enabled"] as? Boolean) ?: true,
+            priority = Json.int(m["priority"]).takeIf { it > 0 } ?: 10,
+            quota = ProviderQuotaStatus.fromMap(Json.obj(m["quota"])),
         )
     }
 }
@@ -838,6 +844,8 @@ data class GlobalAutonomyConfig(
     val defaultPolicy: AutonomyPolicy = AutonomyPolicy(),
     val defaultManagerProfileId: String = "",
     val backendKind: BackendKind = BackendKind.ANDROID_LOCAL,
+    val autoFailover: Boolean = true,
+    val economyMode: Boolean = true,
 ) {
     fun toJson(): String = StrictJson.stringify(
         linkedMapOf<String, Any?>(
@@ -849,6 +857,8 @@ data class GlobalAutonomyConfig(
             "default_policy" to defaultPolicy.toMap(),
             "default_manager_profile_id" to defaultManagerProfileId,
             "backend_kind" to backendKind.wire,
+            "auto_failover" to autoFailover,
+            "economy_mode" to economyMode,
         ),
     )
 
@@ -865,6 +875,8 @@ data class GlobalAutonomyConfig(
                 defaultPolicy = AutonomyPolicy.fromMap(Json.obj(m["default_policy"])),
                 defaultManagerProfileId = Json.str(m["default_manager_profile_id"]),
                 backendKind = BackendKind.parse(Json.str(m["backend_kind"])),
+                autoFailover = (m["auto_failover"] as? Boolean) ?: true,
+                economyMode = (m["economy_mode"] as? Boolean) ?: true,
             )
         }
     }

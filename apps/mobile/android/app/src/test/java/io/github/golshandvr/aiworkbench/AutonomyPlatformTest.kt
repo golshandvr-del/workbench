@@ -532,6 +532,71 @@ class AutonomyPlatformTest {
         assertTrue(report.syntaxOk)
     }
 
+    @Test
+    fun `quota parser handles openrouter 429 metadata and gateway auto-fails over to backup provider`() {
+        val futureReset = System.currentTimeMillis() + 3_600_000L
+        val or429Body = """{"error":{"message":"Rate limit exceeded: free-models-per-day.","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"$futureReset"}}}}"""
+        assertTrue(QuotaParser.isDailyOrHardQuota429(or429Body))
+
+        val q = QuotaParser.mergeFromResponse(ProviderQuotaStatus(), emptyMap(), or429Body, 429)
+        assertEquals(50, q.limitRequests)
+        assertEquals(0, q.remainingRequests)
+        assertTrue(q.isInCooldown())
+
+        val qCred = QuotaParser.mergeFromOpenRouterKey(q, """{"data":{"limit_remaining":9.42,"usage":0.58,"is_free_tier":false}}""")
+        assertEquals(9.42, qCred.creditsRemainingUsd!!, 0.001)
+        assertEquals(false, qCred.isFreeTier)
+
+        // Test live automatic failover from Provider A (429) -> Provider B (200 OK)
+        val secrets = InMemorySecretStore().apply {
+            put("p-primary", "sk-primary-1234567890")
+            put("p-backup", "sk-backup-9876543210")
+        }
+        val pA = ProviderConnection("p-primary", "OpenRouter", ApiFormat.OPENAI_COMPATIBLE, "https://primary.local/v1", priority = 10)
+        val pB = ProviderConnection("p-backup", "Groq", ApiFormat.OPENAI_COMPATIBLE, "https://backup.local/v1", priority = 20)
+        val mA = ModelProfile("m-primary", "OR Free", pA.id, "free-model")
+        val mB = ModelProfile("m-backup", "Groq Llama", pB.id, "llama-3.3-70b")
+
+        val updatedQuotas = LinkedHashMap<String, ProviderQuotaStatus>()
+        var failoverLogged = false
+        val gw = LlmGateway(
+            secrets = secrets,
+            transport = object : HttpTransport {
+                override fun execute(req: HttpRequestSpec, onStreamLine: ((String) -> Unit)?): HttpResponseData {
+                    return if (req.url.startsWith("https://primary.local")) {
+                        HttpResponseData(429, or429Body)
+                    } else {
+                        HttpResponseData(200, openAiContent("Success from Groq backup!"), headers = mapOf("x-ratelimit-limit-requests" to "1000", "x-ratelimit-remaining-requests" to "999"))
+                    }
+                }
+            },
+            sleepFn = {},
+            onQuotaUpdated = { id, status -> updatedQuotas[id] = status },
+        )
+
+        val (resp, usedPair) = gw.completeWithFailover(
+            candidates = listOf(pA to mA, pB to mB),
+            request = LlmRequest("proj", messages = listOf(LlmMessage("user", "hi"))),
+            onFailover = { from, to, _ ->
+                if (from.id == pA.id && to.id == pB.id) failoverLogged = true
+            },
+        )
+        assertTrue(failoverLogged)
+        assertEquals("Success from Groq backup!", resp.content)
+        assertEquals(pB.id, usedPair.first.id)
+        assertTrue(updatedQuotas[pA.id]!!.isInCooldown())
+        assertEquals(999, updatedQuotas[pB.id]!!.remainingRequests)
+
+        // ProviderRouter skips pA while it is in cooldown
+        val cfg = GlobalAutonomyConfig(
+            providers = listOf(pA.copy(quota = updatedQuotas[pA.id]!!), pB.copy(quota = updatedQuotas[pB.id]!!)),
+            modelProfiles = listOf(mA, mB),
+            autoFailover = true,
+        )
+        val nextCandidates = ProviderRouter.buildCandidates(cfg, mA.id)
+        assertEquals(pB.id, nextCandidates.first().first.id)
+    }
+
     private fun openAiContent(content: String): String = StrictJson.stringify(
         linkedMapOf<String, Any?>(
             "choices" to listOf(linkedMapOf("message" to linkedMapOf("role" to "assistant", "content" to content), "finish_reason" to "stop")),
