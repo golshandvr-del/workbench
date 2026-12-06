@@ -18,6 +18,9 @@ import io.github.golshandvr.aiworkbench.autonomy.BenchmarkStore
 import io.github.golshandvr.aiworkbench.autonomy.ModelCatalogStore
 import io.github.golshandvr.aiworkbench.autonomy.ModelTestStore
 import io.github.golshandvr.aiworkbench.autonomy.SkillRegistryStore
+import io.github.golshandvr.aiworkbench.autonomy.GitHubBindingStore
+import io.github.golshandvr.aiworkbench.autonomy.OptionalModuleManager
+import io.github.golshandvr.aiworkbench.autonomy.RemoteExecutionStore
 import io.github.golshandvr.aiworkbench.autonomy.VerificationStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -87,6 +90,19 @@ object AutonomyRuntimeHolder {
 
     fun observabilityStore(context: Context, projectId: String): AgentObservabilityStore =
         AgentObservabilityStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "agent_comms.json"))
+
+    fun githubTokenVault(context: Context): TokenVault = TokenVault(context.applicationContext)
+
+    fun moduleManager(context: Context): OptionalModuleManager {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return OptionalModuleManager(File(dir, "modules.json"))
+    }
+
+    fun githubBindingStore(context: Context, projectId: String): GitHubBindingStore =
+        GitHubBindingStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "github_binding.json"), projectId)
+
+    fun remoteExecutionStore(context: Context, projectId: String): RemoteExecutionStore =
+        RemoteExecutionStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "remote_executions.json"))
 
     fun gitManager(context: Context, projectId: String): LocalGitManager =
         LocalGitManager(File(projectsRoot(context), projectId).apply { mkdirs() }, backend)

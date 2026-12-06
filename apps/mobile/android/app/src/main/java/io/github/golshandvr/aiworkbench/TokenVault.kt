@@ -28,7 +28,7 @@ class TokenVault(context: Context) {
         return gen.generateKey()
     }
 
-    fun has(): Boolean = prefs.contains(PREF)
+    fun has(): Boolean = !load().isNullOrBlank()
 
     fun save(token: String) {
         val t = token.trim()
