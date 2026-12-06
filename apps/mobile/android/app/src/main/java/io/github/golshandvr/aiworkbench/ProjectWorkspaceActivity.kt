@@ -29,6 +29,11 @@ import io.github.golshandvr.aiworkbench.autonomy.ProjectCodeIndexer
 import io.github.golshandvr.aiworkbench.autonomy.CollaborationAnalyticsEngine
 import io.github.golshandvr.aiworkbench.autonomy.CommunicationGraphBuilder
 import io.github.golshandvr.aiworkbench.autonomy.MissionReplayBuilder
+import io.github.golshandvr.aiworkbench.autonomy.AndroidTestProfiles
+import io.github.golshandvr.aiworkbench.autonomy.GitHubActionsBackend
+import io.github.golshandvr.aiworkbench.autonomy.GitHubLifecycleClient
+import io.github.golshandvr.aiworkbench.autonomy.OptionalModuleManager
+import io.github.golshandvr.aiworkbench.autonomy.RemoteExecutionRequest
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
 import java.io.File
@@ -695,6 +700,11 @@ class ProjectWorkspaceActivity : Activity() {
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Project Health Audit", primary = true) {
                 runHealthAuditAsync()
             })
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "GitHub & Remote Execution") { openGitHubAndActionsDialog() })
+            val labOn = AutonomyRuntimeHolder.moduleManager(this@ProjectWorkspaceActivity).isInstalledAndEnabled(OptionalModuleManager.VISUAL_TEST_LAB_ID)
+            addView(Ui5.button(this@ProjectWorkspaceActivity, if (labOn) "Android Visual Test Lab (Installed)" else "Install Visual Test Lab (Optional)") {
+                openVisualTestLabDialog()
+            })
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Architecture & Knowledge Graph") { openArchitectureExplorerAsync() })
             val pendingHelp = AutonomyRuntimeHolder.assistanceStore(this@ProjectWorkspaceActivity, projectId).pending().size
             addView(Ui5.button(this@ProjectWorkspaceActivity, if (pendingHelp > 0) "Human Assistance Queue ($pendingHelp Pending)" else "Human Assistance Queue") {
@@ -1019,6 +1029,98 @@ class ProjectWorkspaceActivity : Activity() {
             }
         }
         Ui5.sheetDialog(this, "Human Assistance Queue", box, "Close")
+    }
+
+
+    private fun openGitHubAndActionsDialog() {
+        val vault = AutonomyRuntimeHolder.githubTokenVault(this)
+        val bindStore = AutonomyRuntimeHolder.githubBindingStore(this, projectId)
+        val runStore = AutonomyRuntimeHolder.remoteExecutionStore(this, projectId)
+        val binding = bindStore.load()
+        val runs = runStore.loadAll()
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(Ui5.badge(this, if (vault.has()) "GITHUB CONNECTED (KEYSTORE)" else "NOT CONNECTED", if (vault.has()) "ok" else "warn"))
+        box.addView(Ui5.body(
+            this,
+            if (binding.isBound) "Repo: ${binding.fullName} (ID ${binding.repositoryId}, ${if (binding.isPrivate) "Private" else "Public"})\nSync: ${binding.syncState.wire} · Branch: ${binding.activeBranch}"
+            else "Local-only project. Connect GitHub to auto-create a private repository, manage Issues/PRs, or dispatch GitHub Actions.",
+            role = "mono",
+            color = "text",
+        ))
+        box.addView(Ui5.button(this, if (vault.has()) "Update GitHub Token (Keystore)" else "Connect GitHub Account", primary = !vault.has()) {
+            val tokIn = Ui5.input(this, "Fine-grained GitHub token (encrypted in Keystore)")
+            Ui5.sheetDialog(this, "Connect GitHub", tokIn, "Save Encrypted", {
+                val t = tokIn.text.toString().trim()
+                if (t.isNotEmpty()) {
+                    vault.save(t)
+                    Toast.makeText(this, "GitHub token saved in Android Keystore", Toast.LENGTH_SHORT).show()
+                    render()
+                }
+            }, "Cancel")
+        })
+        if (vault.has()) {
+            box.addView(Ui5.button(this, if (binding.isBound) "Verify / Re-Sync Repository" else "Create Private GitHub Repo & Bind", primary = !binding.isBound) {
+                runBg("Creating / binding private GitHub repository…", "GitHub repository bound") {
+                    val tok = vault.load() ?: error("GitHub token missing")
+                    val b = GitHubLifecycleClient(tok).createOrBindRepositoryIdempotent(projectId, projectId, isPrivate = true)
+                    bindStore.update { b }
+                }
+            })
+        }
+        if (binding.isBound && vault.has()) {
+            box.addView(Ui5.button(this, "Dispatch Remote CI / Visual Workflow") {
+                runBg("Dispatching GitHub Actions workflow…", "Workflow dispatched") {
+                    val tok = vault.load() ?: error("GitHub token missing")
+                    val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+                    val sha = st.commits.lastOrNull()?.sha.orEmpty()
+                    val backend = GitHubActionsBackend(tok)
+                    val wf = backend.discoverWorkflows(binding.owner, binding.repoName).firstOrNull { it.contains("ci") || it.contains("visual") } ?: "ci.yml"
+                    val run = backend.dispatch(RemoteExecutionRequest(
+                        projectId = projectId, repositoryId = binding.repositoryId,
+                        owner = binding.owner, repoName = binding.repoName,
+                        workflowFile = wf, ref = binding.defaultBranch, commitSha = sha,
+                    ))
+                    runStore.upsert(run)
+                }
+            })
+        }
+        if (runs.isNotEmpty()) {
+            box.addView(Ui5.divider(this))
+            box.addView(Ui5.caps(this, "Recent Remote Runs (${runs.size})"))
+            for (r in runs.reversed().take(5)) {
+                box.addView(Ui5.body(this, "[${r.state.wire.uppercase()}] ${r.request.workflowFile} (#${r.remoteRunId}) ${r.conclusion}", role = "mono"))
+            }
+        }
+        Ui5.sheetDialog(this, "GitHub & Remote Execution", box, "Close")
+    }
+
+    private fun openVisualTestLabDialog() {
+        val mgr = AutonomyRuntimeHolder.moduleManager(this)
+        val installed = mgr.isInstalledAndEnabled(OptionalModuleManager.VISUAL_TEST_LAB_ID)
+        val manifest = OptionalModuleManager.builtInVisualTestLabManifest("1.0.0")
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(Ui5.badge(this, if (installed) "INSTALLED · v${manifest.version} (DECLARATIVE)" else "NOT INSTALLED (OPTIONAL)", if (installed) "ok" else "muted"))
+        box.addView(Ui5.body(this, manifest.description, color = "text"))
+        if (!installed) {
+            box.addView(Ui5.body(this, "Package SHA-256: ${manifest.packageSha256.take(24)}…\nZero executable code loaded; runs Android Emulator remotely via GitHub Actions.", role = "mono"))
+            box.addView(Ui5.button(this, "Verify & Install Visual Test Lab", primary = true) {
+                val (ok, msg) = mgr.installOrUpdate(manifest, manifest.packageSha256)
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                if (ok) render()
+            })
+        } else {
+            box.addView(Ui5.caps(this, "Available Remote Emulator Profiles"))
+            for (prof in AndroidTestProfiles.PREDEFINED) {
+                box.addView(Ui5.body(this, "• ${prof.label} (${prof.resolution}, ${prof.theme})", color = "text"))
+            }
+            box.addView(Ui5.button(this, "Uninstall Visual Test Lab (Keeps Project Data)") {
+                mgr.uninstall(OptionalModuleManager.VISUAL_TEST_LAB_ID)
+                Toast.makeText(this, "Visual Test Lab uninstalled", Toast.LENGTH_SHORT).show()
+                render()
+            })
+        }
+        Ui5.sheetDialog(this, "Android Visual Test Lab", box, "Close")
     }
 
     companion object {

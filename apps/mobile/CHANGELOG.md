@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## [5.0.0] - 2026-12-06
+
+### GitHub-Native Project Lifecycle, Remote Execution Engine & Optional Android Visual Test Lab (ADR-011)
+- **GitHub Project Lifecycle Engine (`GitHubLifecycleEngine.kt`):** Added OAuth 2.0 PKCE helper (zero embedded client secrets) + Keystore-encrypted fine-grained PAT fallback (`TokenVault`), stable numeric `repository_id` bindings (`github_binding.json`), private-by-default idempotent repository creation, durable `OfflineSyncQueue`, Issues, Releases, and Chief Architect-governed Pull Request merging (`mergePullRequestGoverned`).
+- **Remote Execution Engine (`RemoteExecutionEngine.kt`):** Added extensible `RemoteExecutionBackend` with `GitHubActionsBackend` — workflow discovery, budget-checked dispatch, live job/artifact monitoring, strict exact-`commitSha` mismatch rejection, zip-slip `ArtifactIntegrityValidator`, and process-death run recovery (`remote_executions.json`).
+- **Optional Android Visual Test Lab (`VisualTestLabModule.kt`, `.github/workflows/visual-test-android.yml`):** Declarative-only optional module manager (`modules.json`) with SHA-256 verification, update, instant rollback, and clean uninstall; predefined Android 10–15 test profiles; structured `ScreenshotRecord` provenance; Vision-capable model enforcement (`VisualReviewCoordinator`); and Human-Assisted Device Testing workflow with build-identity verification.
+- **Workspace UI & Documentation (`ProjectWorkspaceActivity.kt`, `ADR-011`, `README.md`, `apps/mobile/ROADMAP.md`):** Added progressive-disclosure **GitHub & Remote Execution** and **Android Visual Test Lab** dialogs; added reviewed, SHA-pinned `visual-test-android.yml` workflow; reconciled root `README.md` with Android-first/local-first v5.0.0 and Desktop v5.20.0.
+- **Tests:** Added `GitHubRemoteAndVisualLabTest.kt` covering Scenarios A–I (162 total unit tests passing across Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.9.2] - 2026-12-06
 
 ### Comprehensive Full-Repo Audit & Multi-Provider Reliability Fixes
