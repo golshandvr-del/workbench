@@ -9,10 +9,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -51,9 +54,31 @@ object Ui5 {
 
     fun setTab(ctx: Context, key: String) = prefs(ctx).edit().putString(KEY_TAB, Shell5.tab(key)).apply()
 
-    fun apply(activity: Activity) = activity.setTheme(
-        if (theme(activity) == Tokens5.DAYLIGHT) R.style.Theme_AIWB_Daylight else R.style.Theme_AIWB_Midnight,
-    )
+    fun apply(activity: Activity) {
+        val isLight = theme(activity) == Tokens5.DAYLIGHT
+        activity.setTheme(if (isLight) R.style.Theme_AIWB_Daylight else R.style.Theme_AIWB_Midnight)
+        activity.window?.let { win ->
+            @Suppress("DEPRECATION")
+            win.statusBarColor = c(activity, "window")
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = c(activity, "raised")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                win.decorView.post {
+                    val flags = if (isLight) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0
+                    win.insetsController?.setSystemBarsAppearance(flags, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val vis = win.decorView.systemUiVisibility
+                @Suppress("DEPRECATION")
+                win.decorView.systemUiVisibility = if (isLight) {
+                    vis or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                } else {
+                    vis and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                }
+            }
+        }
+    }
 
     fun c(ctx: Context, role: String): Int = Tokens5.color(theme(ctx), role)
 
@@ -75,6 +100,7 @@ object Ui5 {
     fun card(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = shape(ctx, c(ctx, "raised"), Tokens5.GEOMETRY.getValue("radius_bubble"), c(ctx, "line"))
+        elevation = if (theme(ctx) == Tokens5.DAYLIGHT) dp(ctx, 2).toFloat() else 0f
         val p = dp(ctx, 16)
         setPadding(p, p, p, p)
         layoutParams = matchWrap(ctx, 12)
@@ -142,6 +168,92 @@ object Ui5 {
         layoutParams = matchWrap(ctx, 10)
     }
 
+    /** Input with a permanent uppercase caption label above it (never disappears when pre-filled). */
+    fun labeledInput(ctx: Context, label: String, hintText: String, initial: String = "", minLines: Int = 1): Pair<LinearLayout, EditText> {
+        val field = input(ctx, hintText, initial, minLines)
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap(ctx, 4)
+            addView(caps(ctx, label).apply {
+                layoutParams = matchWrap(ctx, 4)
+            })
+            addView(field)
+        }
+        return wrap to field
+    }
+
+    data class ActionSpec(
+        val label: String,
+        val tone: String = "secondary", // primary | secondary | danger
+        val onClick: () -> Unit,
+    )
+
+    /** Compact horizontal button bar (2–3 balanced buttons side by side instead of vertical stacks). */
+    fun buttonRow(ctx: Context, items: List<ActionSpec>): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = matchWrap(ctx, 8)
+        val isDark = theme(ctx) != Tokens5.DAYLIGHT
+        items.forEachIndexed { idx, spec ->
+            val btn = Button(ctx).apply {
+                text = spec.label
+                isAllCaps = false
+                textSize = 13.5f
+                typeface = if (spec.tone == "primary") SANS_BOLD else SANS_REGULAR
+                stateListAnimator = null
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                val radius = Tokens5.GEOMETRY.getValue("radius_ctl")
+                val (fill, stroke, fg) = when (spec.tone) {
+                    "primary" -> Triple(c(ctx, "active"), null, c(ctx, "active_text"))
+                    "danger" -> Triple(
+                        if (isDark) Color.parseColor("#3B161B") else Color.parseColor("#FEE2E2"),
+                        if (isDark) Color.parseColor("#7F1D1D") else Color.parseColor("#FCA5A5"),
+                        if (isDark) Color.parseColor("#FCA5A5") else Color.parseColor("#991B1B"),
+                    )
+                    else -> Triple(c(ctx, "raised_hi"), c(ctx, "line"), c(ctx, "text"))
+                }
+                val press = if (spec.tone == "primary") c(ctx, "active_hi") else c(ctx, "selection")
+                background = RippleDrawable(ColorStateList.valueOf(press), shape(ctx, fill, radius, stroke), null)
+                setTextColor(fg)
+                gravity = Gravity.CENTER
+                minHeight = dp(ctx, 42)
+                minimumHeight = dp(ctx, 42)
+                setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < items.lastIndex) rightMargin = dp(ctx, 8)
+                }
+                setOnClickListener { spec.onClick() }
+            }
+            addView(btn)
+        }
+    }
+
+    /** Modern pill-style segmented control for modes and filters. */
+    fun segmentedControl(ctx: Context, labels: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = shape(ctx, c(ctx, "window"), Tokens5.GEOMETRY.getValue("radius_ctl"), c(ctx, "line"))
+        val p = dp(ctx, 4)
+        setPadding(p, p, p, p)
+        layoutParams = matchWrap(ctx, 10)
+        labels.forEachIndexed { idx, label ->
+            val active = idx == selectedIndex
+            val seg = TextView(ctx).apply {
+                text = label
+                textSize = 12.5f
+                typeface = if (active) SANS_BOLD else SANS_REGULAR
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(if (active) c(ctx, "active_text") else c(ctx, "text_dim"))
+                background = if (active) shape(ctx, c(ctx, "active"), 8) else null
+                setPadding(dp(ctx, 8), dp(ctx, 9), dp(ctx, 8), dp(ctx, 9))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { if (!active) onSelect(idx) }
+            }
+            addView(seg)
+        }
+    }
+
     fun badge(ctx: Context, text: String, tone: String = "muted"): TextView {
         val isDark = theme(ctx) != Tokens5.DAYLIGHT
         val (bg, fg) = when (tone) {
@@ -186,14 +298,18 @@ object Ui5 {
                 }
                 addView(TextView(ctx).apply {
                     text = value
-                    textSize = sp("title")
+                    textSize = if (value.length > 7) 13.5f else sp("title")
                     typeface = SANS_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                     setTextColor(c(ctx, "text"))
                 })
                 addView(TextView(ctx).apply {
                     text = label
                     textSize = sp("label_caps")
                     typeface = SANS_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                     setTextColor(c(ctx, "text_faint"))
                 })
             }
@@ -339,10 +455,15 @@ object Ui5 {
             layoutParams = matchWrap(ctx, 10)
         })
         container.addView(divider(ctx))
-        val scroll = ScrollView(ctx).apply {
-            isFillViewport = true
+        val maxBodyPx = (ctx.resources.displayMetrics.heightPixels * 0.65f).toInt()
+        val scroll = object : ScrollView(ctx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxBodyPx, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
             addView(bodyView)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         container.addView(scroll)
         container.addView(divider(ctx))
@@ -373,12 +494,12 @@ object Ui5 {
             orientation = LinearLayout.VERTICAL
             val m = dp(ctx, 14)
             setPadding(m, m, m, m)
-            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         dlg.setContentView(outer)
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (ctx.resources.displayMetrics.heightPixels * 0.82f).toInt())
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dlg.show()
     }

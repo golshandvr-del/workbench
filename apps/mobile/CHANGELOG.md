@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## 5.1.0 — Projects Hub Overhaul, Full Diagnostic Logs, Project Archive Export/Import, Zero-Nag Auto-Recovery & UI Polish
+
+- **Projects Management Hub (`MainActivity.kt`, `ProjectArchiveAndLogs.kt`)**: Replaced the bare project list with elevated project cards showing status pills, project summary/instructions, progress bar, file/token/error counts, and compact action rows (**Open Workspace**, **Edit Details**, **Full Log**, **Export .zip**, **Delete**), plus overview KPIs and direct **Import .zip / Bundle** support via Android SAF.
+- **Full Project Diagnostic Log**: Added `ProjectDiagnosticLogBuilder` (accessible from both the Projects tab and Workspace Events tab) aggregating all execution events, tool calls, validation commands, task failures, agent messages, and live runtime errors with segmented filters (**All / Errors / Tools / Commands**), secret redaction, one-tap copy, and `.txt` export.
+- **Zero-Nag Autonomous Recovery (`WorkerRuntime.kt`, `ProjectManagerEngine.kt`, `AutonomyRuntimeHolder.kt`)**:
+  - Added read-only tool output caching and self-correcting Watchdog steering so repeated `read_file` / `list_files` calls return cached content + steering instead of prematurely aborting tasks and forcing manual retries.
+  - Auto-resumed `PAUSED` tasks on cycle start, added interruptible backoff (`3s`–`10s`) on transient HTTP 429/provider errors, increased default `maxRetriesPerTask` to `3` and `circuitBreakerFailures` to `5`, wired real `AgentObservabilityStore` logging into `ProjectManagerEngine` so the Agent Communication Graph populates live, and fixed the stuck `"Cancelling active workers…"` banner.
+- **Professional UI Polish (`Ui5.kt`, `ProvidersSettingsActivity.kt`)**: Fixed invisible light-mode status bar icons (`APPEARANCE_LIGHT_STATUS_BARS`), eliminated giant empty whitespace in short `sheetDialog` popups, added permanent labels above all `Automation Limits` fields, fixed `AUTONOMOUS` metric tile wrapping, and introduced compact `buttonRow` and pill `segmentedControl` components.
+
 ## [5.0.0] - 2026-12-06
 
 ### GitHub-Native Project Lifecycle, Remote Execution Engine & Optional Android Visual Test Lab (ADR-011)

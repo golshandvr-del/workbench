@@ -42,6 +42,7 @@ class ProjectManagerEngine(
     private val gateway: LlmGateway,
     private val backend: ExecutionBackend,
     private val gitManager: LocalGitManager,
+    private val observabilityStore: AgentObservabilityStore? = null,
 ) {
     private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
 
@@ -325,8 +326,13 @@ class ProjectManagerEngine(
         if (preState.tasks.any { it.status in setOf(WorkerTaskStatus.STARTING, WorkerTaskStatus.RUNNING, WorkerTaskStatus.PAUSING) }) {
             projectStore.recoverInterruptedTasks()
         }
-        // Always clear any prior circuit-breaker latch when the user initiates a new run
-        projectStore.update { it.copy(consecutiveFailures = 0) }
+        // Auto-resume any PAUSED tasks (so users never have to tap Resume/Retry one by one) and reset circuit breaker
+        projectStore.update { cur ->
+            val resumed = cur.tasks.map { t ->
+                if (t.status == WorkerTaskStatus.PAUSED) t.copy(status = WorkerTaskStatus.QUEUED, updatedAt = State.nowUtc()) else t
+            }
+            cur.copy(tasks = resumed, consecutiveFailures = 0)
+        }
         val cfg = configStore.load()
         val agentMap = cfg.agentTemplates.associateBy { it.id }
 
@@ -355,6 +361,24 @@ class ProjectManagerEngine(
                     } else t
                 }
                 cur.copy(tasks = updated)
+            }
+
+            // Record PM -> Worker task delegation in Agent Observability Graph
+            observabilityStore?.let { obs ->
+                for (t in startedTasks) {
+                    val aName = agentMap[t.ownerAgentId]?.name ?: t.ownerAgentId
+                    runCatching {
+                        obs.record(AgentMessage(
+                            missionId = stRunning.projectId,
+                            taskId = t.id,
+                            senderAgentId = "Project Manager",
+                            receiverAgentId = aName,
+                            senderRole = "manager",
+                            messageType = AgentMessageType.TASK_ASSIGNMENT,
+                            payload = "Assigned ${t.id} (${t.title}) — attempt #${t.attemptCount}",
+                        ))
+                    }
+                }
             }
 
             // Execute batch with bounded parallelism
@@ -408,6 +432,17 @@ class ProjectManagerEngine(
                         if (merge.ok) {
                             completed.add(currentTask.id)
                             allMergedFiles.addAll(merge.mergedFiles)
+                            runCatching {
+                                observabilityStore?.record(AgentMessage(
+                                    missionId = latestState.projectId,
+                                    taskId = currentTask.id,
+                                    senderAgentId = agentMap[currentTask.ownerAgentId]?.name ?: currentTask.ownerAgentId,
+                                    receiverAgentId = "Quality Gate",
+                                    senderRole = "worker",
+                                    messageType = AgentMessageType.APPROVAL,
+                                    payload = "Accepted ${currentTask.id} (${merge.mergedFiles.size} file(s) merged)",
+                                ))
+                            }
                             projectStore.update { cur ->
                                 val nextTasks = cur.tasks.map { t ->
                                     if (t.id == currentTask.id) {
@@ -477,9 +512,38 @@ class ProjectManagerEngine(
 
                     else -> {
                         gitManager.cleanupWorkspace(res.workspace)
-                        val nextFailures = latestState.consecutiveFailures + 1
+                        val isTransientProvider = res.failureCategory == FailureCategory.PROVIDER_ERROR
+                        val nextFailures = if (isTransientProvider) latestState.consecutiveFailures else latestState.consecutiveFailures + 1
                         val canRetry = TaskScheduler.canRetry(currentTask, latestState.autonomyPolicy, nextFailures)
                         if (!canRetry) failed.add(currentTask.id)
+                        val steeringHint = when {
+                            res.error.contains("Watchdog", ignoreCase = true) ->
+                                "Previous attempt looped on tool calls (${res.error}). Do NOT repeat read_file or list_files; write the required files directly and call complete_task."
+                            isTransientProvider ->
+                                "Previous attempt hit a transient API/rate-limit error (${res.error.take(160)}). Continue cleanly from the task brief."
+                            else ->
+                                "Previous attempt failed [${res.failureCategory.wire}]: ${res.error}. Fix the root cause and re-validate."
+                        }
+                        runCatching {
+                            observabilityStore?.record(AgentMessage(
+                                missionId = latestState.projectId,
+                                taskId = currentTask.id,
+                                senderAgentId = "Quality Gate",
+                                receiverAgentId = agentMap[currentTask.ownerAgentId]?.name ?: currentTask.ownerAgentId,
+                                senderRole = "reviewer",
+                                messageType = if (canRetry) AgentMessageType.REJECTION else AgentMessageType.ESCALATION,
+                                payload = if (canRetry) "Auto-retrying ${currentTask.id} (attempt ${currentTask.attemptCount + 1}): ${res.error.take(120)}"
+                                else "Failed ${currentTask.id} after ${currentTask.attemptCount} attempt(s): ${res.error.take(120)}",
+                            ))
+                        }
+                        val retryEvent = if (canRetry) ExecutionEvent(
+                            id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                            projectId = latestState.projectId,
+                            taskId = currentTask.id,
+                            agentId = "project-manager",
+                            type = "progress",
+                            message = "Auto-retrying ${currentTask.id} (attempt ${currentTask.attemptCount + 1}) after ${res.failureCategory.wire}",
+                        ) else null
                         projectStore.update { cur ->
                             val nextTasks = cur.tasks.map { t ->
                                 if (t.id == currentTask.id) {
@@ -488,14 +552,30 @@ class ProjectManagerEngine(
                                         lastError = res.error,
                                         failureCategory = res.failureCategory.wire,
                                         validationSummary = res.qualityReport?.summary ?: res.error,
-                                        extraInstructions = if (canRetry) {
-                                            "Previous attempt failed [${res.failureCategory.wire}]: ${res.error}. Fix the root cause and re-validate."
-                                        } else t.extraInstructions,
+                                        extraInstructions = if (canRetry) steeringHint else t.extraInstructions,
                                         updatedAt = State.nowUtc(),
                                     )
                                 } else t
                             }
-                            cur.copy(tasks = nextTasks, events = cur.events + res.events, usage = cur.usage + res.usageRecords, consecutiveFailures = nextFailures)
+                            val nextEvents = cur.events + res.events + listOfNotNull(retryEvent)
+                            cur.copy(tasks = nextTasks, events = nextEvents, usage = cur.usage + res.usageRecords, consecutiveFailures = nextFailures)
+                        }
+                        if (canRetry && isTransientProvider && !cancelFlag.get()) {
+                            val waitMs = (currentTask.attemptCount * 3000L).coerceIn(2000L, 10000L)
+                            onEvent?.invoke(ExecutionEvent(
+                                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                                projectId = latestState.projectId,
+                                taskId = currentTask.id,
+                                agentId = "project-manager",
+                                type = "progress",
+                                message = "Rate limit / transient error on ${currentTask.id} — auto-retrying in ${waitMs / 1000}s…",
+                            ))
+                            var slept = 0L
+                            while (slept < waitMs && !cancelFlag.get()) {
+                                val step = minOf(250L, waitMs - slept)
+                                runCatching { Thread.sleep(step) }
+                                slept += step
+                            }
                         }
                     }
                 }

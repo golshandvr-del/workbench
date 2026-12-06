@@ -140,6 +140,8 @@ class WorkerRuntime(
         var workerNotes = ""
         var completedByTool = false
         val toolCallCounts = HashMap<String, Int>()
+        val readOnlyCache = HashMap<String, String>()
+        val readOnlyTools = setOf("read_file", "list_files", "inspect_structure", "search_files", "git_diff")
         var consecutiveDenials = 0
         var watchdogTrippedReason = "" 
 
@@ -201,18 +203,28 @@ class WorkerRuntime(
                     val cmdArg = Json.str(args["command"]).ifEmpty { null }
                     val changedSoFar = gitManager.inspectWorkspaceChanges(ws).size
 
-                    // Intelligent Watchdog: prevent repeated identical tool-call loops that waste API quota
+                    // Intelligent Self-Correcting Watchdog (v5.1.0):
+                    // Cache read-only calls so a model re-reading a file receives the cached content + firm
+                    // steering instead of aborting the task and forcing the user to tap Retry.
                     val callSig = "${call.name}:${call.argumentsJson.trim()}"
                     val repeatCount = (toolCallCounts[callSig] ?: 0) + 1
                     toolCallCounts[callSig] = repeatCount
-                    if (repeatCount >= 3) {
+                    val isReadOnly = call.name in readOnlyTools
+                    val hardLimit = 3
+                    if (repeatCount >= hardLimit) {
                         watchdogTrippedReason = "Worker Watchdog stopped a repeated loop: called '${call.name}' with identical arguments $repeatCount times."
                         emit("error", watchdogTrippedReason)
                         break
                     }
-                    if (repeatCount == 2) {
-                        emit("progress", "Watchdog: worker repeated ${call.name}; nudging to try a different approach")
-                        messages.add(LlmMessage("tool", "WATCHDOG_NOTICE: You already called ${call.name} with the exact same arguments. Do not repeat it; move forward to write required files, validate, or call complete_task.", toolCallId = call.id, toolName = call.name))
+                    if (repeatCount >= 2) {
+                        emit("progress", "Watchdog: worker repeated ${call.name} (#$repeatCount); steering forward without aborting")
+                        val cached = if (isReadOnly) readOnlyCache[callSig] else null
+                        val notice = if (cached != null) {
+                            "WATCHDOG_CACHED_RESULT: You already called ${call.name} with these exact arguments. Do NOT call it again; proceed directly to write_file, apply_patch, run_validation, or complete_task.\n\nCached output:\n${cached.take(3500)}"
+                        } else {
+                            "WATCHDOG_NOTICE: You already called ${call.name} with identical arguments (#$repeatCount). Do NOT repeat it; take the next concrete action (write_file, run_validation, or complete_task)."
+                        }
+                        messages.add(LlmMessage("tool", notice, toolCallId = call.id, toolName = call.name))
                         continue
                     }
 
@@ -328,20 +340,29 @@ class WorkerRuntime(
                         "TOOL_ERROR: ${e.message}"
                     }
 
+                    if (isReadOnly) {
+                        readOnlyCache[callSig] = toolOutput
+                    } else if (call.name in setOf("write_file", "apply_patch", "delete_file")) {
+                        readOnlyCache.clear()
+                    }
                     emit("tool_completed", "Completed ${call.name}")
                     messages.add(LlmMessage("tool", toolOutput, toolCallId = call.id, toolName = call.name))
                 }
                 if (completedByTool || watchdogTrippedReason.isNotEmpty()) break
             }
             if (watchdogTrippedReason.isNotEmpty() && !completedByTool) {
-                return WorkerExecutionResult(
-                    task.id, attemptId, task.revision, WorkerTaskStatus.FAILED, ws,
-                    gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
-                    lastValidation, null, workerNotes = workerNotes,
-                    error = watchdogTrippedReason,
-                    failureCategory = if (consecutiveDenials >= 3) FailureCategory.PERMISSION_DENIED else FailureCategory.VALIDATION_FAILED,
-                    events = events, usageRecords = usageRecords,
-                )
+                val changedBeforeAbort = gitManager.inspectWorkspaceChanges(ws)
+                if (changedBeforeAbort.isEmpty() || consecutiveDenials >= 3) {
+                    return WorkerExecutionResult(
+                        task.id, attemptId, task.revision, WorkerTaskStatus.FAILED, ws,
+                        changedBeforeAbort, gitManager.diffWorkspace(ws),
+                        lastValidation, null, workerNotes = workerNotes,
+                        error = watchdogTrippedReason,
+                        failureCategory = if (consecutiveDenials >= 3) FailureCategory.PERMISSION_DENIED else FailureCategory.VALIDATION_FAILED,
+                        events = events, usageRecords = usageRecords,
+                    )
+                }
+                emit("progress", "Watchdog triggered after ${changedBeforeAbort.size} file change(s); evaluating QualityGate before failing")
             }
 
             // Always run a real validation check if the worker did not already run one

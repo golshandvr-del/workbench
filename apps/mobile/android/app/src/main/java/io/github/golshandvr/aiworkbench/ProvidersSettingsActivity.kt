@@ -214,9 +214,11 @@ class ProvidersSettingsActivity : Activity() {
                         render()
                     })
                 }
-                addView(Ui5.button(this@ProvidersSettingsActivity, "Test Model") { testSingleModel(m) })
-                addView(Ui5.button(this@ProvidersSettingsActivity, if (m.enabled) "Disable Model" else "Enable Model") { toggleModelEnabled(m.id) })
-                addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_delete)) { deleteModel(m.id) })
+                addView(Ui5.buttonRow(this@ProvidersSettingsActivity, listOf(
+                    Ui5.ActionSpec("Test Model", "primary") { testSingleModel(m) },
+                    Ui5.ActionSpec(if (m.enabled) "Disable" else "Enable", "secondary") { toggleModelEnabled(m.id) },
+                    Ui5.ActionSpec("Delete", "danger") { deleteModel(m.id) },
+                )))
                 addView(Ui5.divider(this@ProvidersSettingsActivity))
             }
             addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_add), primary = true) { addModelDialog() })
@@ -231,14 +233,17 @@ class ProvidersSettingsActivity : Activity() {
                 "${pol.maxParallelWorkers}" to "PARALLEL",
                 "\$${"%.2f".format(pol.maxBudgetUsd)}" to "BUDGET CAP",
             )))
-            for (lvl in AutonomyLevel.entries) {
-                addView(Ui5.button(this@ProvidersSettingsActivity, "Mode: ${lvl.wire.uppercase()}", primary = pol.level == lvl) {
-                    AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update {
-                        it.copy(defaultPolicy = it.defaultPolicy.copy(level = lvl))
-                    }
-                    render()
-                })
-            }
+            addView(Ui5.segmentedControl(
+                this@ProvidersSettingsActivity,
+                AutonomyLevel.entries.map { it.wire.uppercase() },
+                AutonomyLevel.entries.indexOf(pol.level),
+            ) { idx ->
+                val lvl = AutonomyLevel.entries[idx]
+                AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update {
+                    it.copy(defaultPolicy = it.defaultPolicy.copy(level = lvl))
+                }
+                render()
+            })
             addView(Ui5.button(this@ProvidersSettingsActivity, "Edit Parallel Workers & Budget Cap") { editLimitsDialog() })
         })
     }
@@ -312,18 +317,15 @@ class ProvidersSettingsActivity : Activity() {
 
     private fun editLimitsDialog() {
         val pol = AutonomyRuntimeHolder.configStore(this).load().defaultPolicy
-        val parIn = Ui5.input(this, "Max parallel workers (1-4)", pol.maxParallelWorkers.toString()).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        val budIn = Ui5.input(this, "Max budget USD (e.g. 5.00)", pol.maxBudgetUsd.toString()).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        }
-        val retIn = Ui5.input(this, "Max retries per task (0-5)", pol.maxRetriesPerTask.toString()).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
+        val (parWrap, parIn) = Ui5.labeledInput(this, "Max Parallel Workers (1–4)", "e.g. 2", pol.maxParallelWorkers.toString())
+        parIn.inputType = InputType.TYPE_CLASS_NUMBER
+        val (budWrap, budIn) = Ui5.labeledInput(this, "Max Budget Cap (USD)", "e.g. 5.00", pol.maxBudgetUsd.toString())
+        budIn.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val (retWrap, retIn) = Ui5.labeledInput(this, "Max Auto-Retries Per Task (0–5)", "e.g. 3", pol.maxRetriesPerTask.toString())
+        retIn.inputType = InputType.TYPE_CLASS_NUMBER
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(parIn); addView(budIn); addView(retIn)
+            addView(parWrap); addView(budWrap); addView(retWrap)
         }
         Ui5.sheetDialog(this, "Automation Limits", box, "Save", {
             val par = parIn.text.toString().toIntOrNull()?.coerceIn(1, 4) ?: pol.maxParallelWorkers

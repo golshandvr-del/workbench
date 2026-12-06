@@ -28,6 +28,8 @@ import io.github.golshandvr.aiworkbench.autonomy.ArchitectureHealthAnalyzer
 import io.github.golshandvr.aiworkbench.autonomy.ProjectCodeIndexer
 import io.github.golshandvr.aiworkbench.autonomy.CollaborationAnalyticsEngine
 import io.github.golshandvr.aiworkbench.autonomy.CommunicationGraphBuilder
+import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
+import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
 import io.github.golshandvr.aiworkbench.autonomy.MissionReplayBuilder
 import io.github.golshandvr.aiworkbench.autonomy.AndroidTestProfiles
 import io.github.golshandvr.aiworkbench.autonomy.GitHubActionsBackend
@@ -889,21 +891,55 @@ class ProjectWorkspaceActivity : Activity() {
         val obsStore = AutonomyRuntimeHolder.observabilityStore(this, projectId)
         val commMsgs = obsStore.loadAll()
         content.addView(Ui5.card(this).apply {
-            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Agent Collaboration Observability (${commMsgs.size} Messages)"))
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "Agent Communication Graph") {
-                val g = CommunicationGraphBuilder.build(commMsgs)
-                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Communication Graph", Ui5.markdownView(this@ProjectWorkspaceActivity, g.renderMarkdown()), "Close")
-            })
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "Mission Replay (Read-Only Timeline)") {
-                val mId = AutonomyRuntimeHolder.missionStore(this@ProjectWorkspaceActivity, projectId).loadAll().lastOrNull()?.missionId ?: projectId
-                val verifs = AutonomyRuntimeHolder.verificationStore(this@ProjectWorkspaceActivity, projectId).loadAll()
-                val replay = MissionReplayBuilder.build(mId, commMsgs, st.events, verifs)
-                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Mission Replay", Ui5.markdownView(this@ProjectWorkspaceActivity, replay.renderMarkdown()), "Close")
-            })
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "Collaboration Analytics") {
-                val analytics = CollaborationAnalyticsEngine.analyze(commMsgs, st)
-                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Collaboration Analytics", Ui5.markdownView(this@ProjectWorkspaceActivity, analytics.renderMarkdown()), "Close")
-            })
+            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Diagnostics & Agent Observability (${commMsgs.size} Messages)"))
+            addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, listOf(
+                Ui5.ActionSpec("Full Diagnostic Log", "primary") {
+                    val report = ProjectDiagnosticLogBuilder.build(st, commMsgs, AutonomyRuntimeHolder.lastProblem(projectId))
+                    var activeFilter = DiagnosticLogFilter.ALL
+                    val logBox = LinearLayout(this@ProjectWorkspaceActivity).apply { orientation = LinearLayout.VERTICAL }
+                    fun rebuild() {
+                        logBox.removeAllViews()
+                        logBox.addView(Ui5.statRow(this@ProjectWorkspaceActivity, listOf(
+                            "${report.totalEvents}" to "EVENTS",
+                            "${report.errorCount}" to "ERRORS",
+                            "${report.toolCallCount}" to "TOOLS",
+                        )))
+                        logBox.addView(Ui5.segmentedControl(
+                            this@ProjectWorkspaceActivity,
+                            DiagnosticLogFilter.entries.map { it.label },
+                            DiagnosticLogFilter.entries.indexOf(activeFilter),
+                        ) { idx ->
+                            activeFilter = DiagnosticLogFilter.entries[idx]
+                            rebuild()
+                        })
+                        val txt = report.formatText(activeFilter, 250)
+                        logBox.addView(Ui5.button(this@ProjectWorkspaceActivity, "Copy Full Log") {
+                            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("AIWorkbench Log", txt))
+                            Toast.makeText(this@ProjectWorkspaceActivity, "Diagnostic log copied", Toast.LENGTH_SHORT).show()
+                        })
+                        logBox.addView(Ui5.body(this@ProjectWorkspaceActivity, txt, role = "mono", color = "text").apply { setTextIsSelectable(true) })
+                    }
+                    rebuild()
+                    Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Diagnostic Log — $projectId", logBox, "Close")
+                },
+                Ui5.ActionSpec("Comm Graph", "secondary") {
+                    val g = CommunicationGraphBuilder.build(commMsgs)
+                    Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Communication Graph", Ui5.markdownView(this@ProjectWorkspaceActivity, g.renderMarkdown()), "Close")
+                },
+            )))
+            addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, listOf(
+                Ui5.ActionSpec("Mission Replay", "secondary") {
+                    val mId = AutonomyRuntimeHolder.missionStore(this@ProjectWorkspaceActivity, projectId).loadAll().lastOrNull()?.missionId ?: projectId
+                    val verifs = AutonomyRuntimeHolder.verificationStore(this@ProjectWorkspaceActivity, projectId).loadAll()
+                    val replay = MissionReplayBuilder.build(mId, commMsgs, st.events, verifs)
+                    Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Mission Replay", Ui5.markdownView(this@ProjectWorkspaceActivity, replay.renderMarkdown()), "Close")
+                },
+                Ui5.ActionSpec("Analytics", "secondary") {
+                    val analytics = CollaborationAnalyticsEngine.analyze(commMsgs, st)
+                    Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Collaboration Analytics", Ui5.markdownView(this@ProjectWorkspaceActivity, analytics.renderMarkdown()), "Close")
+                },
+            )))
         })
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Events (${st.events.size})"))

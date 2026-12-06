@@ -3,6 +3,9 @@ package io.github.golshandvr.aiworkbench
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -20,7 +23,11 @@ import android.widget.Toast
 import android.widget.ArrayAdapter
 import android.widget.Spinner
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
+import io.github.golshandvr.aiworkbench.autonomy.AutonomyLevel
+import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
+import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectBlueprints
+import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
 import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
 import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
@@ -52,6 +59,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var results: LinearLayout
     private lateinit var checkButton: Button
+    private var pendingExportProjectId: String? = null
+    private var pendingExportLogProjectId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
@@ -231,16 +240,297 @@ class MainActivity : Activity() {
     }
 
     private fun projectsPage() {
-        card(getString(R.string.projects_caps)) {
-            val ids = allProjectIds()
-            if (ids.isEmpty()) addView(Ui5.body(this@MainActivity, getString(R.string.standalone_no_projects)))
-            for (id in ids) {
-                val st = AutonomyRuntimeHolder.projectStore(this@MainActivity, id).load()
-                val summary = "${id} · ${st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }}/${st.tasks.size} tasks"
-                addView(Ui5.button(this@MainActivity, summary) { openWorkspace(id) })
+        val ids = allProjectIds()
+        val snapshots = ids.map { id ->
+            val store = AutonomyRuntimeHolder.projectStore(this, id)
+            val st = store.load()
+            val files = AutonomyRuntimeHolder.localBackend().listFiles(store.filesDir)
+            val gh = AutonomyRuntimeHolder.githubBindingStore(this, id).load()
+            Triple(id, st, files.size to gh)
+        }
+        val totalDone = snapshots.sumOf { (_, st, _) -> st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED } }
+        val totalTasks = snapshots.sumOf { (_, st, _) -> st.tasks.size }
+        val totalFiles = snapshots.sumOf { (_, _, meta) -> meta.first }
+
+        // Overview KPI + Quick Actions card
+        card("Projects Hub") {
+            addView(Ui5.statRow(this@MainActivity, listOf(
+                "${ids.size}" to "PROJECTS",
+                "$totalDone/$totalTasks" to "TASKS DONE",
+                "$totalFiles" to "FILES",
+            )))
+            addView(Ui5.buttonRow(this@MainActivity, listOf(
+                Ui5.ActionSpec("+ New Project", "primary") { createAutonomousProjectDialog() },
+                Ui5.ActionSpec("Import .zip / Bundle", "secondary") { pickImportProject() },
+            )))
+        }
+
+        if (snapshots.isEmpty()) {
+            card("Get Started") {
+                addView(Ui5.title(this@MainActivity, "No projects yet"))
+                addView(Ui5.body(this@MainActivity, "Create a new autonomous project or import an existing .zip project archive to get started."))
             }
-            addView(Ui5.button(this@MainActivity, getString(R.string.standalone_new_project), primary = true) { createAutonomousProjectDialog() })
-            addView(Ui5.button(this@MainActivity, getString(R.string.projects_manage)) { openStandalone() })
+            return
+        }
+
+        for ((id, st, meta) in snapshots) {
+            val (fileCount, gh) = meta
+            val done = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+            val total = st.tasks.size
+            val failed = st.tasks.count { it.status == WorkerTaskStatus.FAILED }
+            val paused = st.tasks.count { it.status == WorkerTaskStatus.PAUSED }
+            val running = AutonomyRuntimeHolder.isRunning(id)
+            val pct = if (total > 0) (done * 100) / total else 0
+            val errEvents = st.events.count { it.type in setOf("error", "test_failed") }
+
+            val (statusLabel, statusTone) = when {
+                running -> "RUNNING" to "active"
+                failed > 0 -> "$failed FAILED" to "err"
+                paused > 0 -> "$paused PAUSED" to "warn"
+                total > 0 && done == total -> "COMPLETED" to "ok"
+                total > 0 -> "IN PROGRESS" to "active"
+                else -> "READY" to "muted"
+            }
+
+            val summaryText = st.spec.summary.trim()
+                .ifEmpty { st.projectInstructions.trim() }
+                .ifEmpty { "No project summary yet — tap Edit to add a description or instructions." }
+                .take(180)
+
+            page.addView(Ui5.card(this).apply {
+                val badgeRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(Ui5.badge(this@MainActivity, statusLabel, statusTone))
+                    addView(Ui5.badge(this@MainActivity, st.autonomyPolicy.level.wire, "muted"))
+                    if (gh.isBound) addView(Ui5.badge(this@MainActivity, "GITHUB", "ok"))
+                }
+                addView(badgeRow)
+                addView(Ui5.title(this@MainActivity, id))
+                addView(Ui5.body(this@MainActivity, summaryText, color = "text_dim"))
+                if (total > 0) addView(Ui5.progressBar(this@MainActivity, pct))
+                val totalTok = st.usage.sumOf { it.inputTokens.toLong() + it.outputTokens.toLong() }
+                val tokStr = if (totalTok >= 1000) "${"%.1f".format(totalTok / 1000.0)}k tok" else "$totalTok tok"
+                val errStr = if (errEvents > 0) " · $errEvents err" else ""
+                val metaLine = "Tasks: $done/$total · Files: $fileCount · $tokStr$errStr" +
+                    (if (gh.isBound) "\nRepo: ${gh.fullName}" else "")
+                addView(Ui5.body(this@MainActivity, metaLine, role = "mono", color = "text_faint"))
+
+                addView(Ui5.buttonRow(this@MainActivity, listOf(
+                    Ui5.ActionSpec("Open Workspace", "primary") { openWorkspace(id) },
+                    Ui5.ActionSpec("Edit Details", "secondary") { editProjectDetailsDialog(id) },
+                )))
+                addView(Ui5.buttonRow(this@MainActivity, listOf(
+                    Ui5.ActionSpec("Full Log", "secondary") { showProjectDiagnosticLogDialog(id) },
+                    Ui5.ActionSpec("Export .zip", "secondary") { pickExportProject(id) },
+                    Ui5.ActionSpec("Delete", "danger") { confirmDeleteProject(id) },
+                )))
+            })
+        }
+    }
+
+    private fun editProjectDetailsDialog(projectId: String) {
+        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+        val st = store.load()
+        val (nameBox, nameIn) = Ui5.labeledInput(this, "Project Name", "e.g. calculator-app", projectId)
+        val (summaryBox, summaryIn) = Ui5.labeledInput(this, "Project Summary / Goal", "Brief description of what this project builds", st.spec.summary, minLines = 2)
+        val (instrBox, instrIn) = Ui5.labeledInput(this, "Project Instructions", "Coding rules, architecture notes, or constraints for agents", st.projectInstructions, minLines = 3)
+        var selectedLevel = st.autonomyPolicy.level
+        val levelLabels = AutonomyLevel.entries.map { it.wire.uppercase() }
+        val segHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun rebuildSeg() {
+            segHolder.removeAllViews()
+            segHolder.addView(Ui5.segmentedControl(this, levelLabels, AutonomyLevel.entries.indexOf(selectedLevel)) { idx ->
+                selectedLevel = AutonomyLevel.entries[idx]
+                rebuildSeg()
+            })
+        }
+        rebuildSeg()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(nameBox)
+            addView(summaryBox)
+            addView(instrBox)
+            addView(Ui5.caps(this@MainActivity, "Autonomy Mode"))
+            addView(segHolder)
+        }
+        Ui5.sheetDialog(this, "Edit Project — $projectId", box, "Save Changes", {
+            runCatching {
+                val targetId = ProjectArchiveManager.renameProject(AutonomyRuntimeHolder.projectsRoot(this), projectId, nameIn.text.toString())
+                AutonomyRuntimeHolder.projectStore(this, targetId).update { cur ->
+                    cur.copy(
+                        spec = cur.spec.copy(summary = summaryIn.text.toString().trim()),
+                        projectInstructions = instrIn.text.toString().trim(),
+                        autonomyPolicy = cur.autonomyPolicy.copy(level = selectedLevel),
+                    )
+                }
+                Toast.makeText(this, "Saved project '$targetId'", Toast.LENGTH_SHORT).show()
+                show("projects")
+            }.onFailure { e ->
+                Toast.makeText(this, e.message ?: "Could not update project", Toast.LENGTH_LONG).show()
+            }
+        }, "Cancel")
+    }
+
+    private fun showProjectDiagnosticLogDialog(projectId: String) {
+        val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+        val comms = AutonomyRuntimeHolder.observabilityStore(this, projectId).loadAll()
+        val lastProb = AutonomyRuntimeHolder.lastProblem(projectId)
+        val report = ProjectDiagnosticLogBuilder.build(st, comms, lastProb)
+
+        var activeFilter = DiagnosticLogFilter.ALL
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun rebuildLog() {
+            box.removeAllViews()
+            box.addView(Ui5.statRow(this, listOf(
+                "${report.totalEvents}" to "EVENTS",
+                "${report.errorCount}" to "ERRORS",
+                "${report.toolCallCount}" to "TOOLS",
+            )))
+            box.addView(Ui5.segmentedControl(
+                this,
+                DiagnosticLogFilter.entries.map { it.label },
+                DiagnosticLogFilter.entries.indexOf(activeFilter),
+            ) { idx ->
+                activeFilter = DiagnosticLogFilter.entries[idx]
+                rebuildLog()
+            })
+            val formatted = report.formatText(activeFilter, maxEntries = 250)
+            box.addView(Ui5.buttonRow(this, listOf(
+                Ui5.ActionSpec("Copy Log", "secondary") {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("AIWorkbench Log", formatted))
+                    Toast.makeText(this, "Diagnostic log copied to clipboard", Toast.LENGTH_SHORT).show()
+                },
+                Ui5.ActionSpec("Export .txt", "secondary") {
+                    pickExportLog(projectId)
+                },
+            )))
+            box.addView(Ui5.body(this, formatted, role = "mono", color = "text").apply { setTextIsSelectable(true) })
+        }
+        rebuildLog()
+        Ui5.sheetDialog(this, "Diagnostic Log — $projectId", box, "Close")
+    }
+
+    private fun confirmDeleteProject(projectId: String) {
+        val body = Ui5.body(
+            this,
+            "Delete project '$projectId' and all its local workspace files and logs? Tip: export a .zip backup first if you may need it later.",
+            color = "text",
+        )
+        Ui5.sheetDialog(this, "Delete Project?", body, "Delete", {
+            if (AutonomyRuntimeHolder.isRunning(projectId)) {
+                AutonomyRuntimeHolder.cancelProject(projectId)
+            }
+            runCatching {
+                ProjectArchiveManager.deleteProject(AutonomyRuntimeHolder.projectsRoot(this), projectId)
+                Toast.makeText(this, "Deleted '$projectId'", Toast.LENGTH_SHORT).show()
+                show("projects")
+            }.onFailure { e ->
+                Toast.makeText(this, e.message ?: "Delete failed", Toast.LENGTH_LONG).show()
+            }
+        }, "Cancel")
+    }
+
+    private fun pickExportProject(projectId: String) {
+        pendingExportProjectId = projectId
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "$projectId-aiwb-project.zip")
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_EXPORT_PROJECT_ZIP)
+    }
+
+    private fun pickExportLog(projectId: String) {
+        pendingExportLogProjectId = projectId
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "$projectId-diagnostic-log.txt")
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_EXPORT_PROJECT_LOG)
+    }
+
+    private fun pickImportProject() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_IMPORT_PROJECT)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQ_EXPORT_PROJECT_ZIP -> {
+                val pid = pendingExportProjectId ?: return
+                pendingExportProjectId = null
+                executor.execute {
+                    val res = runCatching {
+                        val dir = File(AutonomyRuntimeHolder.projectsRoot(this), pid)
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            ProjectArchiveManager.exportProjectZip(dir, pid, out, BuildConfig.VERSION_NAME)
+                        } ?: throw IOException("Could not open export destination")
+                    }
+                    main.post {
+                        res.fold(
+                            onSuccess = { s ->
+                                Toast.makeText(this, "Exported ${s.projectId} (${s.fileCount} files, ${formatBytes(s.totalBytes)})", Toast.LENGTH_LONG).show()
+                            },
+                            onFailure = { e ->
+                                Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            },
+                        )
+                    }
+                }
+            }
+            REQ_EXPORT_PROJECT_LOG -> {
+                val pid = pendingExportLogProjectId ?: return
+                pendingExportLogProjectId = null
+                executor.execute {
+                    val res = runCatching {
+                        val st = AutonomyRuntimeHolder.projectStore(this, pid).load()
+                        val comms = AutonomyRuntimeHolder.observabilityStore(this, pid).loadAll()
+                        val txt = ProjectDiagnosticLogBuilder.build(st, comms, AutonomyRuntimeHolder.lastProblem(pid))
+                            .formatText(DiagnosticLogFilter.ALL, 1000)
+                        contentResolver.openOutputStream(uri)?.use { out -> out.write(txt.toByteArray(Charsets.UTF_8)) }
+                            ?: throw IOException("Could not open log destination")
+                    }
+                    main.post {
+                        res.fold(
+                            onSuccess = { Toast.makeText(this, "Exported diagnostic log for $pid", Toast.LENGTH_LONG).show() },
+                            onFailure = { e -> Toast.makeText(this, "Log export failed: ${e.message}", Toast.LENGTH_LONG).show() },
+                        )
+                    }
+                }
+            }
+            REQ_IMPORT_PROJECT -> {
+                executor.execute {
+                    val res = runCatching {
+                        contentResolver.openInputStream(uri)?.use { inp ->
+                            ProjectArchiveManager.importProject(AutonomyRuntimeHolder.projectsRoot(this), inp)
+                        } ?: throw IOException("Could not read selected file")
+                    }
+                    main.post {
+                        res.fold(
+                            onSuccess = { s ->
+                                Toast.makeText(this, "Imported '${s.projectId}' (${s.fileCount} file(s))", Toast.LENGTH_LONG).show()
+                                show("projects")
+                            },
+                            onFailure = { e ->
+                                Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -411,6 +701,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val MAX_RESPONSE_BYTES = 1_048_576
+        private const val REQ_EXPORT_PROJECT_ZIP = 5101
+        private const val REQ_IMPORT_PROJECT = 5102
+        private const val REQ_EXPORT_PROJECT_LOG = 5103
         private fun formatBytes(bytes: Long): String = when {
             bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
             bytes >= 1_024 -> "%.0f KB".format(bytes / 1_024.0)

@@ -129,6 +129,7 @@ object AutonomyRuntimeHolder {
             gateway = gateway(context),
             backend = backend,
             gitManager = gitManager(context, projectId),
+            observabilityStore = observabilityStore(context, projectId),
         )
     }
 
@@ -159,8 +160,13 @@ object AutonomyRuntimeHolder {
     }
 
     fun cancelProject(projectId: String) {
-        cancelFlags[projectId]?.set(true)
-        liveStatuses[projectId] = "Cancelling active workers…"
+        val flag = cancelFlags[projectId]
+        if (flag != null) {
+            flag.set(true)
+            liveStatuses[projectId] = "Cancelling active workers…"
+        } else {
+            liveStatuses.remove(projectId)
+        }
         backend.cancelActiveProcess()
     }
 

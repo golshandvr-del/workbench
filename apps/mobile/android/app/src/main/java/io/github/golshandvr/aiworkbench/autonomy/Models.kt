@@ -325,8 +325,8 @@ data class AutonomyPolicy(
     val level: AutonomyLevel = AutonomyLevel.SUPERVISED,
     val maxParallelWorkers: Int = 2,
     val maxBudgetUsd: Double = 5.0,
-    val maxRetriesPerTask: Int = 2,
-    val circuitBreakerFailures: Int = 4,
+    val maxRetriesPerTask: Int = 3,
+    val circuitBreakerFailures: Int = 5,
     val largeChangeFileThreshold: Int = 12,
     val approvalOverrides: Map<String, Boolean> = emptyMap(),
 ) {
@@ -354,8 +354,8 @@ data class AutonomyPolicy(
             level = AutonomyLevel.parse(Json.str(m["level"])),
             maxParallelWorkers = Json.int(m["max_parallel_workers"]).takeIf { it in 1..4 } ?: 2,
             maxBudgetUsd = (m["max_budget_usd"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 5.0,
-            maxRetriesPerTask = Json.int(m["max_retries_per_task"]).takeIf { it in 0..5 } ?: 2,
-            circuitBreakerFailures = Json.int(m["circuit_breaker_failures"]).takeIf { it in 1..20 } ?: 4,
+            maxRetriesPerTask = Json.int(m["max_retries_per_task"]).takeIf { it in 0..5 } ?: 3,
+            circuitBreakerFailures = Json.int(m["circuit_breaker_failures"]).takeIf { it in 1..20 } ?: 5,
             largeChangeFileThreshold = Json.int(m["large_change_file_threshold"]).takeIf { it > 0 } ?: 12,
             approvalOverrides = Json.obj(m["approval_overrides"]).mapNotNull { (k, v) ->
                 (v as? Boolean)?.let { k to it }

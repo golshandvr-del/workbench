@@ -1,0 +1,127 @@
+package io.github.golshandvr.aiworkbench
+
+import io.github.golshandvr.aiworkbench.autonomy.AgentMessage
+import io.github.golshandvr.aiworkbench.autonomy.AgentMessageType
+import io.github.golshandvr.aiworkbench.autonomy.AgentObservabilityStore
+import io.github.golshandvr.aiworkbench.autonomy.AutonomousProjectStore
+import io.github.golshandvr.aiworkbench.autonomy.AutonomousTask
+import io.github.golshandvr.aiworkbench.autonomy.AutonomyPolicy
+import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
+import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
+import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
+import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
+import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class ProjectArchiveLogsAndAutoRecoveryTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun exportImportRenameDeleteRoundTrip() {
+        val projectsRoot = tmp.newFolder("projects")
+        val projDir = File(projectsRoot, "calc").apply { mkdirs() }
+        val store = AutonomousProjectStore(projDir, "calc")
+        store.update { cur ->
+            cur.copy(
+                spec = cur.spec.copy(summary = "Offline calculator app"),
+                projectInstructions = "Use Kotlin and clean architecture",
+                tasks = listOf(AutonomousTask(id = "T1", title = "Engine", description = "Build engine", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.ACCEPTED)),
+            )
+        }
+        val srcFile = File(store.filesDir, "src/Calc.kt").apply { parentFile?.mkdirs() }
+        srcFile.writeText("class Calc { fun add(a: Int, b: Int) = a + b }")
+
+        val out = ByteArrayOutputStream()
+        val exp = ProjectArchiveManager.exportProjectZip(projDir, "calc", out, "5.1.0")
+        assertEquals("calc", exp.projectId)
+        assertTrue(exp.fileCount >= 3)
+
+        // Import into same root -> collision-safe ID "calc-2"
+        val imp = ProjectArchiveManager.importProject(projectsRoot, ByteArrayInputStream(out.toByteArray()))
+        assertEquals("calc-2", imp.projectId)
+        val restoredFile = File(projectsRoot, "calc-2/files/src/Calc.kt")
+        assertTrue(restoredFile.isFile)
+        assertTrue(restoredFile.readText().contains("fun add"))
+        val restoredState = AutonomousProjectStore(File(projectsRoot, "calc-2"), "calc-2").load()
+        assertEquals("Offline calculator app", restoredState.spec.summary)
+
+        // Rename calc-2 -> calc-pro
+        val renamed = ProjectArchiveManager.renameProject(projectsRoot, "calc-2", "calc-pro")
+        assertEquals("calc-pro", renamed)
+        assertTrue(File(projectsRoot, "calc-pro/files/src/Calc.kt").isFile)
+        assertFalse(File(projectsRoot, "calc-2").exists())
+
+        // Delete calc-pro
+        assertTrue(ProjectArchiveManager.deleteProject(projectsRoot, "calc-pro"))
+        assertFalse(File(projectsRoot, "calc-pro").exists())
+    }
+
+    @Test(expected = SecurityException::class)
+    fun importRejectsZipSlipTraversal() {
+        val projectsRoot = tmp.newFolder("projects_slip")
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("../../evil.txt"))
+            zos.write("pwned".toByteArray())
+            zos.closeEntry()
+        }
+        ProjectArchiveManager.importProject(projectsRoot, ByteArrayInputStream(baos.toByteArray()))
+    }
+
+    @Test
+    fun diagnosticLogFiltersAndRedactsSecrets() {
+        val projDir = tmp.newFolder("diag_proj")
+        val store = AutonomousProjectStore(projDir, "diag")
+        val state = store.update { cur ->
+            cur.copy(
+                tasks = listOf(
+                    AutonomousTask(id = "T1", title = "Setup", description = "d", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.FAILED, lastError = "HTTP 429 with key sk-secret1234567890abcdef"),
+                ),
+                events = listOf(
+                    ExecutionEvent(id = "E1", projectId = "diag", taskId = "T1", agentId = "dev", type = "tool_started", message = "Tool read_file (Main.kt)"),
+                    ExecutionEvent(id = "E2", projectId = "diag", taskId = "T1", agentId = "dev", type = "tool_completed", message = "Completed run_validation (exit 0)"),
+                    ExecutionEvent(id = "E3", projectId = "diag", taskId = "T1", agentId = "dev", type = "error", message = "Provider error: ghp_abcdefghijklmnopqrstuvwxyz123456"),
+                ),
+            )
+        }
+        val obs = AgentObservabilityStore(File(projDir, "agent_comms.json"))
+        obs.record(AgentMessage(
+            missionId = "diag",
+            taskId = "T1",
+            senderAgentId = "Project Manager",
+            receiverAgentId = "Developer",
+            senderRole = "manager",
+            messageType = AgentMessageType.TASK_ASSIGNMENT,
+            payload = "Assigned T1",
+        ))
+
+        val report = ProjectDiagnosticLogBuilder.build(state, obs.loadAll())
+        assertTrue(report.errorCount >= 2)
+        assertTrue(report.toolCallCount >= 1)
+        assertTrue(report.commandCount >= 1)
+
+        val formatted = report.formatText(DiagnosticLogFilter.ALL)
+        assertFalse(formatted.contains("sk-secret1234567890abcdef"))
+        assertFalse(formatted.contains("ghp_abcdefghijklmnopqrstuvwxyz123456"))
+        assertTrue(formatted.contains("[REDACTED]"))
+        assertTrue(report.filtered(DiagnosticLogFilter.ERRORS).all { it.level == "ERROR" || it.level == "WARN" })
+    }
+
+    @Test
+    fun defaultPolicyHasResilientAutoRetryLimits() {
+        val pol = AutonomyPolicy()
+        assertTrue(pol.maxRetriesPerTask >= 3)
+        assertTrue(pol.circuitBreakerFailures >= 5)
+    }
+}
