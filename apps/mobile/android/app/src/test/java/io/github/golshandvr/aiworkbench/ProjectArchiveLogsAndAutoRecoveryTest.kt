@@ -14,6 +14,10 @@ import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.autonomy.ApiFormat
 import io.github.golshandvr.aiworkbench.autonomy.GeminiAdapter
 import io.github.golshandvr.aiworkbench.autonomy.HttpResponseData
+import io.github.golshandvr.aiworkbench.autonomy.HttpRequestSpec
+import io.github.golshandvr.aiworkbench.autonomy.HttpTransport
+import io.github.golshandvr.aiworkbench.autonomy.InMemorySecretStore
+import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
 import io.github.golshandvr.aiworkbench.autonomy.LlmMessage
 import io.github.golshandvr.aiworkbench.autonomy.LlmRequest
 import io.github.golshandvr.aiworkbench.autonomy.LlmToolCall
@@ -174,5 +178,34 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         val httpReq = adapter.buildRequest(provider, profile, "key", req)
         assertTrue(httpReq.body!!.contains("\"thoughtSignature\":\"sig_abc_123\""))
         assertTrue(httpReq.body!!.contains("\"thoughtSignature\":\"skip_thought_signature_validator\""))
+    }
+
+    @Test
+    fun llmGatewayFailsOverOnHttp403And404ToHealthyBackup() {
+        val vault = InMemorySecretStore().apply { put("p1", "k1"); put("p2", "k2"); put("p3", "k3") }
+        val p1 = ProviderConnection("p1", "BadKey", ApiFormat.OPENAI_COMPATIBLE, "https://p1.example/v1")
+        val p2 = ProviderConnection("p2", "BadModel", ApiFormat.OPENAI_COMPATIBLE, "https://p2.example/v1")
+        val p3 = ProviderConnection("p3", "Healthy", ApiFormat.OPENAI_COMPATIBLE, "https://p3.example/v1")
+        val m1 = ModelProfile("m1", "M1", "p1", "model-1")
+        val m2 = ModelProfile("m2", "M2", "p2", "model-404")
+        val m3 = ModelProfile("m3", "M3", "p3", "model-ok")
+
+        val transport = object : HttpTransport {
+            override fun execute(spec: HttpRequestSpec, onLine: ((String) -> Unit)?): HttpResponseData = when {
+                spec.url.contains("p1.example") -> HttpResponseData(403, "Forbidden")
+                spec.url.contains("p2.example") -> HttpResponseData(404, "Model not found")
+                else -> HttpResponseData(200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}")
+            }
+        }
+        val gw = LlmGateway(secrets = vault, transport = transport, maxRetries = 0, sleepFn = {})
+        val hops = ArrayList<String>()
+        val (resp, used) = gw.completeWithFailover(
+            candidates = listOf(p1 to m1, p2 to m2, p3 to m3),
+            request = LlmRequest(projectId = "p", messages = listOf(LlmMessage("user", "hi"))),
+            onFailover = { from, to, _ -> hops.add("${from.id}->${to.id}") },
+        )
+        assertEquals("ok", resp.content)
+        assertEquals("p3", used.first.id)
+        assertEquals(listOf("p1->p2", "p2->p3"), hops)
     }
 }

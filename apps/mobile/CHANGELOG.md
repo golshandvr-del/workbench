@@ -1,5 +1,16 @@
 # AI Workbench Mobile — Changelog
 
+## 5.1.2 — Full-Repo Audit: Failover Hardening, Global GitHub Hub & Push/Poll Actions, Concurrency & UI Safety
+
+- **LLM Failover (`LlmGateway.kt`)**: Extended `completeWithFailover` to also fail over on `AUTH_FAILED` (HTTP 401/403) and `INVALID_RESPONSE` (e.g. HTTP 404 model mismatch) when another healthy backup provider is configured.
+- **GitHub Discoverability, Push & Workflow Polling (`MainActivity.kt`, `ProjectWorkspaceActivity.kt`)**:
+  - Added a dedicated **GitHub Account & Integrations** card in **Settings** (connect, verify live `@login`, disconnect) and a direct **GitHub** button on every Project card.
+  - Masked GitHub token inputs as password fields, fixed local-vs-remote SHA mismatch when dispatching GitHub Actions, added **Push Files to GitHub** (`pushBranchFiles`) and **Refresh Active Workflow Status** (`poll`) directly inside the GitHub & Remote Execution sheet.
+- **Service & UI Crash Safety (`AutonomyForegroundService.kt`, `AutonomyRuntimeHolder.kt`, `ProvidersSettingsActivity.kt`, `LibraryActivity.kt`)**:
+  - Prevented duplicate concurrent runs of the same project and premature `stopSelf()` while another project is active.
+  - Guarded all `Spinner.selectedItemPosition` / `selectedItem` reads against `INVALID_POSITION` / `null`.
+  - Added **Auto / Default (Smart Router)** reset option to Agent model assignment and upgraded `LibraryActivity` dialogs and buttons to `Ui5.sheetDialog` + `Ui5.buttonRow`.
+
 ## 5.1.1 — Fix Code Reviewer Deadlock, Glob Deliverables, Gemini thought_signature & Log Filter Export
 
 - **QualityGate & Read-Only Code Reviewer (`QualityGate.kt`, `WorkerRuntime.kt`)**: Added glob pattern matching (`**/*.kt`, `*.xml`) for `requiredFiles`, exempted read-only reviewer agents (without `write_file`/`apply_patch`) from the file-change requirement, and added explicit read-only reviewer system guidance so final review tasks complete cleanly instead of deadlocking on permission denials.

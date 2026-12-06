@@ -706,6 +706,8 @@ class LlmGateway(
                     LlmErrorKind.PROVIDER_OUTAGE,
                     LlmErrorKind.TIMEOUT,
                     LlmErrorKind.NETWORK_ERROR,
+                    LlmErrorKind.AUTH_FAILED,
+                    LlmErrorKind.INVALID_RESPONSE,
                 )
                 if (canFailover && idx + 1 < candidates.size) {
                     val nextProv = candidates[idx + 1].first

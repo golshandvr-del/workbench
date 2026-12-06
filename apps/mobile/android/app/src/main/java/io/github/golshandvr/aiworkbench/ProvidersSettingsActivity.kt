@@ -299,7 +299,7 @@ class ProvidersSettingsActivity : Activity() {
                 return@sheetDialog
             }
             val id = "prov-${UUID.randomUUID().toString().take(8)}"
-            val fmt = ApiFormat.entries[formatSpinner.selectedItemPosition]
+            val fmt = ApiFormat.entries.getOrElse(formatSpinner.selectedItemPosition) { ApiFormat.OPENAI_COMPATIBLE }
             if (key.isNotEmpty()) AutonomyRuntimeHolder.secretVault(this).put(id, key)
             AutonomyRuntimeHolder.configStore(this).update { cfg ->
                 val nextPriority = (cfg.providers.maxOfOrNull { it.priority } ?: 0) + 10
@@ -411,7 +411,7 @@ class ProvidersSettingsActivity : Activity() {
                 Toast.makeText(this, "Display name and Model ID are required", Toast.LENGTH_SHORT).show()
                 return@sheetDialog
             }
-            val prov = cfg.providers[providerSpinner.selectedItemPosition]
+            val prov = cfg.providers.getOrElse(providerSpinner.selectedItemPosition) { cfg.providers.first() }
             val profile = ModelProfile(
                 id = "prof-${UUID.randomUUID().toString().take(8)}",
                 displayName = disp,

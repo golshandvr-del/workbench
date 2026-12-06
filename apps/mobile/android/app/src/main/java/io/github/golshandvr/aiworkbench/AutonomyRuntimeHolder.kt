@@ -135,6 +135,8 @@ object AutonomyRuntimeHolder {
 
     fun isRunning(projectId: String): Boolean = cancelFlags.containsKey(projectId)
 
+    fun hasAnyRunning(): Boolean = cancelFlags.isNotEmpty()
+
     fun liveStatus(projectId: String): String = liveStatuses[projectId].orEmpty()
 
     fun recordLiveStatus(projectId: String, message: String) {

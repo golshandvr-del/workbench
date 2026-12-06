@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.InputType
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -125,6 +126,10 @@ class ProjectWorkspaceActivity : Activity() {
         setContentView(outer)
         rebuildTabs()
         render()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_GITHUB, false) == true) {
+            intent?.removeExtra(EXTRA_OPEN_GITHUB)
+            main.post { if (!isFinishing && !isDestroyed) openGitHubAndActionsDialog() }
+        }
     }
 
     private fun switchToTab(key: String) {
@@ -1080,21 +1085,32 @@ class ProjectWorkspaceActivity : Activity() {
         box.addView(Ui5.body(
             this,
             if (binding.isBound) "Repo: ${binding.fullName} (ID ${binding.repositoryId}, ${if (binding.isPrivate) "Private" else "Public"})\nSync: ${binding.syncState.wire} · Branch: ${binding.activeBranch}"
-            else "Local-only project. Connect GitHub to auto-create a private repository, manage Issues/PRs, or dispatch GitHub Actions.",
+            else "Local-only project. Connect GitHub to auto-create a private repository, push workspace files, or dispatch GitHub Actions.",
             role = "mono",
             color = "text",
         ))
-        box.addView(Ui5.button(this, if (vault.has()) "Update GitHub Token (Keystore)" else "Connect GitHub Account", primary = !vault.has()) {
-            val tokIn = Ui5.input(this, "Fine-grained GitHub token (encrypted in Keystore)")
-            Ui5.sheetDialog(this, "Connect GitHub", tokIn, "Save Encrypted", {
-                val t = tokIn.text.toString().trim()
-                if (t.isNotEmpty()) {
-                    vault.save(t)
+        val tokenActions = ArrayList<Ui5.ActionSpec>()
+        tokenActions.add(Ui5.ActionSpec(if (vault.has()) "Update Token" else "Connect GitHub", if (!vault.has()) "primary" else "secondary") {
+            val (tokWrap, tokIn) = Ui5.labeledInput(this, "GitHub Fine-Grained Token", "ghp_... or github_pat_...")
+            tokIn.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            Ui5.sheetDialog(this, "Connect GitHub", tokWrap, "Save Encrypted", {
+                val tk = tokIn.text.toString().trim()
+                if (tk.isNotEmpty()) {
+                    vault.save(tk)
                     Toast.makeText(this, "GitHub token saved in Android Keystore", Toast.LENGTH_SHORT).show()
                     render()
                 }
             }, "Cancel")
         })
+        if (vault.has()) {
+            tokenActions.add(Ui5.ActionSpec("Disconnect", "danger") {
+                vault.clear()
+                Toast.makeText(this, "GitHub token removed from Keystore", Toast.LENGTH_SHORT).show()
+                render()
+            })
+        }
+        box.addView(Ui5.buttonRow(this, tokenActions))
+
         if (vault.has()) {
             box.addView(Ui5.button(this, if (binding.isBound) "Verify / Re-Sync Repository" else "Create Private GitHub Repo & Bind", primary = !binding.isBound) {
                 runBg("Creating / binding private GitHub repository…", "GitHub repository bound") {
@@ -1105,21 +1121,51 @@ class ProjectWorkspaceActivity : Activity() {
             })
         }
         if (binding.isBound && vault.has()) {
-            box.addView(Ui5.button(this, "Dispatch Remote CI / Visual Workflow") {
-                runBg("Dispatching GitHub Actions workflow…", "Workflow dispatched") {
-                    val tok = vault.load() ?: error("GitHub token missing")
-                    val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
-                    val sha = st.commits.lastOrNull()?.sha.orEmpty()
-                    val backend = GitHubActionsBackend(tok)
-                    val wf = backend.discoverWorkflows(binding.owner, binding.repoName).firstOrNull { it.contains("ci") || it.contains("visual") } ?: "ci.yml"
-                    val run = backend.dispatch(RemoteExecutionRequest(
-                        projectId = projectId, repositoryId = binding.repositoryId,
-                        owner = binding.owner, repoName = binding.repoName,
-                        workflowFile = wf, ref = binding.defaultBranch, commitSha = sha,
-                    ))
-                    runStore.upsert(run)
-                }
-            })
+            box.addView(Ui5.buttonRow(this, listOf(
+                Ui5.ActionSpec("Push Files to GitHub", "primary") {
+                    runBg("Pushing workspace files to ${binding.fullName}…", "Workspace pushed to ${binding.activeBranch}") {
+                        val tok = vault.load() ?: error("GitHub token missing")
+                        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+                        val localBackend = AutonomyRuntimeHolder.localBackend()
+                        val rels = localBackend.listFiles(store.filesDir)
+                        if (rels.isEmpty()) error("No workspace files to push yet")
+                        val fileMap = LinkedHashMap<String, String>()
+                        for (rel in rels.take(120)) {
+                            fileMap[rel] = localBackend.readFile(store.filesDir, rel)
+                        }
+                        GitHubLifecycleClient(tok).pushBranchFiles(
+                            binding = binding,
+                            branch = binding.activeBranch.ifEmpty { "aiwb/main" },
+                            files = fileMap,
+                            commitMessage = "AI Workbench sync: ${fileMap.size} file(s)",
+                        )
+                    }
+                },
+                Ui5.ActionSpec("Run CI Workflow", "secondary") {
+                    runBg("Dispatching GitHub Actions workflow…", "Workflow dispatched") {
+                        val tok = vault.load() ?: error("GitHub token missing")
+                        val backend = GitHubActionsBackend(tok)
+                        val wf = backend.discoverWorkflows(binding.owner, binding.repoName).firstOrNull { it.contains("ci") || it.contains("visual") } ?: "ci.yml"
+                        val run = backend.dispatch(RemoteExecutionRequest(
+                            projectId = projectId, repositoryId = binding.repositoryId,
+                            owner = binding.owner, repoName = binding.repoName,
+                            workflowFile = wf, ref = binding.defaultBranch, commitSha = "",
+                        ))
+                        runStore.upsert(run)
+                    }
+                },
+            )))
+            if (runs.any { !it.state.isTerminal() && it.remoteRunId > 0L }) {
+                box.addView(Ui5.button(this, "Refresh Active Workflow Status") {
+                    runBg("Polling GitHub Actions runs…", "Workflow statuses updated") {
+                        val tok = vault.load() ?: error("GitHub token missing")
+                        val backend = GitHubActionsBackend(tok)
+                        for (r in runs.filter { !it.state.isTerminal() && it.remoteRunId > 0L }) {
+                            runStore.upsert(backend.poll(r))
+                        }
+                    }
+                })
+            }
         }
         if (runs.isNotEmpty()) {
             box.addView(Ui5.divider(this))
@@ -1161,6 +1207,7 @@ class ProjectWorkspaceActivity : Activity() {
 
     companion object {
         const val EXTRA_PROJECT_ID = "project_id"
+        const val EXTRA_OPEN_GITHUB = "open_github"
         private const val STATE_TAB = "active_tab"
         private const val REQ_EXPORT_ZIP = 4301
     }

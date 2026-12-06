@@ -44,7 +44,10 @@ class AutonomyForegroundService : Service() {
         }
 
         if (projectId.isEmpty()) {
-            stopSelf()
+            if (!AutonomyRuntimeHolder.hasAnyRunning()) stopSelf()
+            return START_NOT_STICKY
+        }
+        if (AutonomyRuntimeHolder.isRunning(projectId)) {
             return START_NOT_STICKY
         }
 
@@ -102,7 +105,7 @@ class AutonomyForegroundService : Service() {
                 postResultNotification(projectId, "${problem.title} — tap to fix")
             } finally {
                 AutonomyRuntimeHolder.endRun(projectId)
-                stopSelf()
+                if (!AutonomyRuntimeHolder.hasAnyRunning()) stopSelf()
             }
         }
         return START_NOT_STICKY

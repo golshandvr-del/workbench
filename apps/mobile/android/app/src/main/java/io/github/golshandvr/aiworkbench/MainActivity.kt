@@ -25,6 +25,7 @@ import android.widget.Spinner
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyLevel
 import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
+import io.github.golshandvr.aiworkbench.autonomy.GitHubLifecycleClient
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectBlueprints
 import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
@@ -169,7 +170,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, R.string.standalone_name_required, Toast.LENGTH_SHORT).show()
                 return@sheetDialog
             }
-            val bp = ProjectBlueprints.ALL[bpSpinner.selectedItemPosition]
+            val bp = ProjectBlueprints.ALL.getOrElse(bpSpinner.selectedItemPosition) { ProjectBlueprints.ALL.first() }
             val dir = File(AutonomyRuntimeHolder.projectsRoot(this), raw).apply { mkdirs() }
             runCatching {
                 val legacy = Project(ProjectStore(dir, raw))
@@ -317,8 +318,14 @@ class MainActivity : Activity() {
                 addView(Ui5.body(this@MainActivity, metaLine, role = "mono", color = "text_faint"))
 
                 addView(Ui5.buttonRow(this@MainActivity, listOf(
-                    Ui5.ActionSpec("Open Workspace", "primary") { openWorkspace(id) },
-                    Ui5.ActionSpec("Edit Details", "secondary") { editProjectDetailsDialog(id) },
+                    Ui5.ActionSpec("Open", "primary") { openWorkspace(id) },
+                    Ui5.ActionSpec("GitHub", "secondary") {
+                        startActivity(Intent(this@MainActivity, ProjectWorkspaceActivity::class.java).apply {
+                            putExtra(ProjectWorkspaceActivity.EXTRA_PROJECT_ID, id)
+                            putExtra(ProjectWorkspaceActivity.EXTRA_OPEN_GITHUB, true)
+                        })
+                    },
+                    Ui5.ActionSpec("Edit", "secondary") { editProjectDetailsDialog(id) },
                 )))
                 addView(Ui5.buttonRow(this@MainActivity, listOf(
                     Ui5.ActionSpec("Full Log", "secondary") { showProjectDiagnosticLogDialog(id) },
@@ -595,6 +602,48 @@ class MainActivity : Activity() {
             addView(Ui5.button(this@MainActivity, getString(R.string.library_open)) {
                 startActivity(Intent(this@MainActivity, LibraryActivity::class.java))
             })
+        }
+        val ghVault = AutonomyRuntimeHolder.githubTokenVault(this)
+        card("GitHub Account & Integrations") {
+            val connected = ghVault.has()
+            addView(Ui5.badge(this@MainActivity, if (connected) "CONNECTED (KEYSTORE AES-256)" else "NOT CONNECTED", if (connected) "ok" else "muted"))
+            addView(Ui5.body(this@MainActivity, "Connect your GitHub account once to auto-create private repositories, push project code, and run GitHub Actions / Visual Test Lab."))
+            val ghBtns = ArrayList<Ui5.ActionSpec>()
+            ghBtns.add(Ui5.ActionSpec(if (connected) "Update Token" else "Connect GitHub", if (!connected) "primary" else "secondary") {
+                val (tokWrap, tokIn) = Ui5.labeledInput(this@MainActivity, "GitHub Fine-Grained Token", "ghp_... or github_pat_...")
+                tokIn.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                Ui5.sheetDialog(this@MainActivity, "Connect GitHub Account", tokWrap, "Save Encrypted", {
+                    val tk = tokIn.text.toString().trim()
+                    if (tk.isNotEmpty()) {
+                        ghVault.save(tk)
+                        Toast.makeText(this@MainActivity, "GitHub token saved in Keystore", Toast.LENGTH_SHORT).show()
+                        show("settings")
+                    }
+                }, "Cancel")
+            })
+            if (connected) {
+                ghBtns.add(Ui5.ActionSpec("Verify", "secondary") {
+                    executor.execute {
+                        val res = runCatching {
+                            val tk = ghVault.load() ?: error("Token unavailable")
+                            GitHubLifecycleClient(tk).fetchAuthenticatedAccount()
+                        }
+                        main.post {
+                            if (isFinishing || isDestroyed) return@post
+                            res.fold(
+                                onSuccess = { acc -> Toast.makeText(this@MainActivity, "GitHub verified: @${acc.login}", Toast.LENGTH_LONG).show() },
+                                onFailure = { e -> Toast.makeText(this@MainActivity, "GitHub check failed: ${e.message}", Toast.LENGTH_LONG).show() },
+                            )
+                        }
+                    }
+                })
+                ghBtns.add(Ui5.ActionSpec("Disconnect", "danger") {
+                    ghVault.clear()
+                    Toast.makeText(this@MainActivity, "GitHub disconnected", Toast.LENGTH_SHORT).show()
+                    show("settings")
+                })
+            }
+            addView(Ui5.buttonRow(this@MainActivity, ghBtns))
         }
         card(getString(R.string.settings_appearance)) {
             addView(Ui5.title(this@MainActivity, getString(R.string.theme_current, name(theme))))
