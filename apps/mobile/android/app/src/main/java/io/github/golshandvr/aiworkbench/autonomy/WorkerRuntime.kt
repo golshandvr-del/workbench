@@ -139,6 +139,9 @@ class WorkerRuntime(
         var lastValidation: CommandResult? = null
         var workerNotes = ""
         var completedByTool = false
+        val toolCallCounts = HashMap<String, Int>()
+        var consecutiveDenials = 0
+        var watchdogTrippedReason = "" 
 
         try {
             for (turn in 1..maxToolTurns) {
@@ -198,6 +201,21 @@ class WorkerRuntime(
                     val cmdArg = Json.str(args["command"]).ifEmpty { null }
                     val changedSoFar = gitManager.inspectWorkspaceChanges(ws).size
 
+                    // Intelligent Watchdog: prevent repeated identical tool-call loops that waste API quota
+                    val callSig = "${call.name}:${call.argumentsJson.trim()}"
+                    val repeatCount = (toolCallCounts[callSig] ?: 0) + 1
+                    toolCallCounts[callSig] = repeatCount
+                    if (repeatCount >= 3) {
+                        watchdogTrippedReason = "Worker Watchdog stopped a repeated loop: called '${call.name}' with identical arguments $repeatCount times."
+                        emit("error", watchdogTrippedReason)
+                        break
+                    }
+                    if (repeatCount == 2) {
+                        emit("progress", "Watchdog: worker repeated ${call.name}; nudging to try a different approach")
+                        messages.add(LlmMessage("tool", "WATCHDOG_NOTICE: You already called ${call.name} with the exact same arguments. Do not repeat it; move forward to write required files, validate, or call complete_task.", toolCallId = call.id, toolName = call.name))
+                        continue
+                    }
+
                     emit("tool_started", "Tool ${call.name}${if (pathArg != null) " ($pathArg)" else ""}")
 
                     val decision = permEngine.evaluateToolCall(
@@ -212,8 +230,14 @@ class WorkerRuntime(
 
                     when (decision) {
                         is PermissionDecision.Deny -> {
+                            consecutiveDenials++
                             emit("error", "Permission denied for ${call.name}: ${decision.reason}")
                             messages.add(LlmMessage("tool", "PERMISSION_DENIED: ${decision.reason}", toolCallId = call.id, toolName = call.name))
+                            if (consecutiveDenials >= 3) {
+                                watchdogTrippedReason = "Worker Watchdog stopped after $consecutiveDenials consecutive permission denials (${decision.reason})."
+                                emit("error", watchdogTrippedReason)
+                                break
+                            }
                             continue
                         }
                         is PermissionDecision.RequireApproval -> {
@@ -233,7 +257,7 @@ class WorkerRuntime(
                                 lastValidation, null, pendingApproval = req, workerNotes = workerNotes, events = events, usageRecords = usageRecords,
                             )
                         }
-                        PermissionDecision.Allow -> Unit
+                        PermissionDecision.Allow -> { consecutiveDenials = 0 }
                     }
 
                     val toolOutput = runCatching {
@@ -307,7 +331,17 @@ class WorkerRuntime(
                     emit("tool_completed", "Completed ${call.name}")
                     messages.add(LlmMessage("tool", toolOutput, toolCallId = call.id, toolName = call.name))
                 }
-                if (completedByTool) break
+                if (completedByTool || watchdogTrippedReason.isNotEmpty()) break
+            }
+            if (watchdogTrippedReason.isNotEmpty() && !completedByTool) {
+                return WorkerExecutionResult(
+                    task.id, attemptId, task.revision, WorkerTaskStatus.FAILED, ws,
+                    gitManager.inspectWorkspaceChanges(ws), gitManager.diffWorkspace(ws),
+                    lastValidation, null, workerNotes = workerNotes,
+                    error = watchdogTrippedReason,
+                    failureCategory = if (consecutiveDenials >= 3) FailureCategory.PERMISSION_DENIED else FailureCategory.VALIDATION_FAILED,
+                    events = events, usageRecords = usageRecords,
+                )
             }
 
             // Always run a real validation check if the worker did not already run one

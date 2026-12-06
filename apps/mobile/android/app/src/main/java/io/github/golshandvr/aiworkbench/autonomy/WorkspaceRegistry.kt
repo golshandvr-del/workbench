@@ -140,6 +140,10 @@ class GlobalConfigStore(private val configFile: File) {
 }
 
 class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
+    companion object {
+        const val MAX_EVENTS = 300
+        const val MAX_USAGE_RECORDS = 500
+    }
     private val lock = Any()
     val stateFile: File get() = File(projectRoot, "autonomy_state.json")
     val filesDir: File get() = File(projectRoot, "files").apply { mkdirs() }
@@ -158,7 +162,12 @@ class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
 
     fun update(transform: (ProjectAutonomousState) -> ProjectAutonomousState): ProjectAutonomousState = synchronized(lock) {
         val current = load()
-        val updated = transform(current).copy(
+        val rawUpdated = transform(current)
+        val boundedEvents = if (rawUpdated.events.size > MAX_EVENTS) rawUpdated.events.takeLast(MAX_EVENTS) else rawUpdated.events
+        val boundedUsage = if (rawUpdated.usage.size > MAX_USAGE_RECORDS) rawUpdated.usage.takeLast(MAX_USAGE_RECORDS) else rawUpdated.usage
+        val updated = rawUpdated.copy(
+            events = boundedEvents,
+            usage = boundedUsage,
             stateRevision = current.stateRevision + 1,
             updatedAt = State.nowUtc(),
         )

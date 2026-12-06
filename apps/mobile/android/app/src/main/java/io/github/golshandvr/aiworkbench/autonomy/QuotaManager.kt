@@ -33,6 +33,20 @@ data class ProviderQuotaStatus(
 
     fun effectiveResetMs(): Long = maxOf(cooldownUntilEpochMs, resetAtEpochMs)
 
+    /** True when the provider supplied a real reset header rather than a local 60s fallback cooldown. */
+    fun hasProviderResetTime(nowMs: Long = System.currentTimeMillis()): Boolean = resetAtEpochMs > nowMs
+
+    fun skipReason(nowMs: Long = System.currentTimeMillis()): String? {
+        if (isInCooldown(nowMs)) {
+            val eta = if (hasProviderResetTime(nowMs)) "resets in ${QuotaParser.formatCountdown(resetAtEpochMs, nowMs)}" else "cooling down (~${QuotaParser.formatCountdown(cooldownUntilEpochMs, nowMs)}, provider reset time unknown)"
+            return "Rate-limited ($eta)"
+        }
+        if (creditsRemainingUsd != null && creditsRemainingUsd <= 0.0) {
+            return "Insufficient provider credits (\$0.00)"
+        }
+        return null
+    }
+
     fun healthLabel(nowMs: Long = System.currentTimeMillis()): Pair<String, String> {
         if (isInCooldown(nowMs)) {
             return "COOLDOWN · ${QuotaParser.formatCountdown(effectiveResetMs(), nowMs)}" to "err"

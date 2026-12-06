@@ -222,8 +222,9 @@ class ProjectManagerEngine(
             throw ModelError("Approve the Project Specification before generating the development plan.")
         }
         val cfg = configStore.load()
-        val (provider, profile) = resolveManagerModel()
+        val managerCandidates = resolveManagerCandidates()
         val enabledAgents = cfg.agentTemplates.filter { it.enabled }
+        if (enabledAgents.isEmpty()) throw ModelError("No enabled worker templates found. Enable at least one worker in Agent Library.")
         val enabledSkills = cfg.skills.filter { it.enabled }
 
         val planPrompt = buildString {
@@ -239,9 +240,8 @@ class ProjectManagerEngine(
             appendLine("Respond with strict JSON: {\"tasks\": [{\"id\": \"T1\", \"title\": \"...\", \"description\": \"...\", \"expected_output\": \"...\", \"owner_agent_id\": \"tpl-developer\", \"priority\": 80, \"depends_on\": [], \"acceptance_criteria\": [\"...\"], \"required_files\": [\"...\"], \"allowed_paths\": [\"*\"], \"attached_skill_ids\": [\"skill-safe-edits\"], \"validation_command\": \"check-syntax\"}]}")
         }
 
-        val resp = gateway.complete(
-            provider = provider,
-            profile = profile,
+        val (resp, _) = gateway.completeWithFailover(
+            candidates = managerCandidates,
             request = LlmRequest(
                 projectId = st.projectId,
                 agentId = "project-manager",
@@ -320,6 +320,11 @@ class ProjectManagerEngine(
         val waitingApprovals = ArrayList<ApprovalRequest>()
         val allMergedFiles = ArrayList<String>()
 
+        // Recover any tasks left in RUNNING/STARTING from a prior process kill before starting
+        val preState = projectStore.load()
+        if (preState.tasks.any { it.status in setOf(WorkerTaskStatus.STARTING, WorkerTaskStatus.RUNNING, WorkerTaskStatus.PAUSING) }) {
+            projectStore.recoverInterruptedTasks()
+        }
         // Always clear any prior circuit-breaker latch when the user initiates a new run
         projectStore.update { it.copy(consecutiveFailures = 0) }
         val cfg = configStore.load()
@@ -357,8 +362,10 @@ class ProjectManagerEngine(
             val results = try {
                 val futures = startedTasks.map { task ->
                     pool.submit(Callable {
-                        val agent = agentMap[task.ownerAgentId]
-                            ?: throw ModelError("Agent '${task.ownerAgentId}' not found")
+                        val agent = agentMap[task.ownerAgentId]?.takeIf { it.enabled }
+                            ?: cfg.agentTemplates.firstOrNull { it.enabled && it.role == "developer" }
+                            ?: cfg.agentTemplates.firstOrNull { it.enabled }
+                            ?: throw ModelError("No enabled worker template available for task '${task.id}'. Enable a worker in Agent Library.")
                         val candidates = resolveWorkerCandidates(agent)
                         val (provider, profile) = candidates.first()
                         workerRuntime.executeTask(
@@ -534,8 +541,9 @@ class ProjectManagerEngine(
         val st = projectStore.load()
         if (!st.spec.approved) throw ModelError("Approve the Project Specification first.")
         val cfg = configStore.load()
-        val (provider, profile) = resolveManagerModel()
+        val managerCandidates = resolveManagerCandidates()
         val enabledAgents = cfg.agentTemplates.filter { it.enabled }
+        if (enabledAgents.isEmpty()) throw ModelError("No enabled worker templates found. Enable at least one worker in Agent Library.")
         val enabledSkills = cfg.skills.filter { it.enabled }
         val existingFiles = backend.listFiles(projectStore.filesDir)
         val existingIds = st.tasks.map { it.id }.toSet()
@@ -558,9 +566,8 @@ class ProjectManagerEngine(
             appendLine("Respond with strict JSON: {\"tasks\": [{\"id\": \"T$nextNum\", \"title\": \"...\", \"description\": \"...\", \"expected_output\": \"...\", \"owner_agent_id\": \"tpl-developer\", \"priority\": 80, \"depends_on\": [], \"acceptance_criteria\": [\"...\"], \"required_files\": [\"...\"], \"allowed_paths\": [\"*\"], \"attached_skill_ids\": [\"skill-safe-edits\"], \"validation_command\": \"check-syntax\"}]}")
         }
 
-        val resp = gateway.complete(
-            provider = provider,
-            profile = profile,
+        val (resp, _) = gateway.completeWithFailover(
+            candidates = managerCandidates,
             request = LlmRequest(
                 projectId = st.projectId,
                 agentId = "project-manager",
