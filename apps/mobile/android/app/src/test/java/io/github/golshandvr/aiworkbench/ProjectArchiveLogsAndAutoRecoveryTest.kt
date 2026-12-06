@@ -11,6 +11,15 @@ import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
+import io.github.golshandvr.aiworkbench.autonomy.ApiFormat
+import io.github.golshandvr.aiworkbench.autonomy.GeminiAdapter
+import io.github.golshandvr.aiworkbench.autonomy.HttpResponseData
+import io.github.golshandvr.aiworkbench.autonomy.LlmMessage
+import io.github.golshandvr.aiworkbench.autonomy.LlmRequest
+import io.github.golshandvr.aiworkbench.autonomy.LlmToolCall
+import io.github.golshandvr.aiworkbench.autonomy.ModelProfile
+import io.github.golshandvr.aiworkbench.autonomy.ProviderConnection
+import io.github.golshandvr.aiworkbench.autonomy.QualityGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,5 +132,47 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         val pol = AutonomyPolicy()
         assertTrue(pol.maxRetriesPerTask >= 3)
         assertTrue(pol.circuitBreakerFailures >= 5)
+    }
+
+    @Test
+    fun qualityGateSupportsGlobsAndReadOnlyReviewer() {
+        val ws = tmp.newFolder("ws_glob")
+        File(ws, "app/src/main/java/com/example/calculator/MainActivity.kt").apply { parentFile?.mkdirs(); writeText("class MainActivity") }
+        File(ws, "app/src/main/res/layout/activity_main.xml").apply { parentFile?.mkdirs(); writeText("<FrameLayout/>") }
+
+        val task = AutonomousTask(
+            id = "T13",
+            title = "Final code review",
+            description = "Review all files",
+            ownerAgentId = "tpl-reviewer",
+            requiredFiles = listOf("app/src/main/java/com/example/calculator/**/*.kt", "app/src/main/res/layout/*.xml"),
+        )
+        val report = QualityGate.evaluate(task, ws, changedFiles = emptyList(), validationResult = null, readOnlyAgent = true)
+        assertTrue("Expected read-only reviewer with glob deliverables to pass: ${report.summary}", report.passed)
+    }
+
+    @Test
+    fun geminiAdapterPreservesThoughtSignatureAndAddsFallbackOnFailover() {
+        val adapter = GeminiAdapter()
+        val rawResp = """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"inspect_structure","args":{}},"thoughtSignature":"sig_abc_123"}]},"finishReason":"STOP"}]}"""
+        val parsed = adapter.parseResponse(HttpResponseData(200, rawResp), streaming = false)
+        assertEquals(1, parsed.toolCalls.size)
+        assertEquals("sig_abc_123", parsed.toolCalls[0].thoughtSignature)
+
+        val provider = ProviderConnection("p1", "Gemini", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta")
+        val profile = ModelProfile("m1", "Gemini 2.5", "p1", "gemini-2.5-flash")
+        val req = LlmRequest(
+            projectId = "p",
+            messages = listOf(
+                LlmMessage("user", "inspect"),
+                LlmMessage("assistant", "", toolCalls = listOf(
+                    parsed.toolCalls[0],
+                    LlmToolCall("call_2", "read_file", "{\"path\":\"a.kt\"}", thoughtSignature = null),
+                )),
+            ),
+        )
+        val httpReq = adapter.buildRequest(provider, profile, "key", req)
+        assertTrue(httpReq.body!!.contains("\"thoughtSignature\":\"sig_abc_123\""))
+        assertTrue(httpReq.body!!.contains("\"thoughtSignature\":\"skip_thought_signature_validator\""))
     }
 }

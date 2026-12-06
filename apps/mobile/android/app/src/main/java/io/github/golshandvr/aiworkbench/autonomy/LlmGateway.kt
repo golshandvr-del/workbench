@@ -38,6 +38,7 @@ data class LlmToolCall(
     val id: String,
     val name: String,
     val argumentsJson: String,
+    val thoughtSignature: String? = null,
 ) {
     fun argumentsObj(): Obj = try {
         Json.parseObj(argumentsJson.ifBlank { "{}" })
@@ -477,14 +478,14 @@ class GeminiAdapter : ProviderAdapter {
                     val parts = ArrayList<Any?>()
                     if (m.content.isNotBlank()) parts.add(linkedMapOf("text" to m.content))
                     for (tc in m.toolCalls) {
-                        parts.add(
-                            linkedMapOf<String, Any?>(
-                                "functionCall" to linkedMapOf<String, Any?>(
-                                    "name" to tc.name,
-                                    "args" to tc.argumentsObj(),
-                                ),
+                        val fcPart = linkedMapOf<String, Any?>(
+                            "functionCall" to linkedMapOf<String, Any?>(
+                                "name" to tc.name,
+                                "args" to tc.argumentsObj(),
                             ),
+                            "thoughtSignature" to (tc.thoughtSignature?.takeIf { it.isNotBlank() } ?: "skip_thought_signature_validator"),
                         )
+                        parts.add(fcPart)
                     }
                     contents.add(linkedMapOf("role" to "model", "parts" to parts))
                 }
@@ -550,11 +551,13 @@ class GeminiAdapter : ProviderAdapter {
             val fc = part["functionCall"] as? Map<*, *>
             if (fc != null) {
                 val fcObj = Json.obj(fc)
+                val sig = Json.str(part["thoughtSignature"]).ifEmpty { Json.str(part["thought_signature"]) }.ifEmpty { null }
                 calls.add(
                     LlmToolCall(
                         id = "call_${UUID.randomUUID().toString().take(8)}",
                         name = Json.str(fcObj["name"]),
                         argumentsJson = StrictJson.stringify(fcObj["args"] ?: linkedMapOf<String, Any?>()),
+                        thoughtSignature = sig,
                     ),
                 )
             }

@@ -106,8 +106,8 @@ object ProjectDiagnosticLogBuilder {
             val typeLower = ev.type.lowercase()
             val msgLower = ev.message.lowercase()
             val level = when {
-                typeLower in setOf("error", "test_failed", "failed") || msgLower.contains("watchdog") || msgLower.contains("http 4") || msgLower.contains("http 5") -> "ERROR"
-                typeLower == "needs_input" || msgLower.contains("auto-retry") || msgLower.contains("failover") || msgLower.contains("rate limit") -> "WARN"
+                typeLower in setOf("error", "test_failed", "failed") || msgLower.contains("http 4") || msgLower.contains("http 5") -> "ERROR"
+                typeLower == "needs_input" || msgLower.contains("watchdog") || msgLower.contains("auto-retry") || msgLower.contains("failover") || msgLower.contains("rate limit") -> "WARN"
                 typeLower in setOf("tool_started", "tool_completed", "file_read", "file_changed") ->
                     if (msgLower.contains("run_validation") || msgLower.contains("command")) "CMD" else "TOOL"
                 msgLower.startsWith("validation ") || msgLower.contains("exit ") -> "CMD"

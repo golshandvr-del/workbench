@@ -1,5 +1,11 @@
 # AI Workbench Mobile — Changelog
 
+## 5.1.1 — Fix Code Reviewer Deadlock, Glob Deliverables, Gemini thought_signature & Log Filter Export
+
+- **QualityGate & Read-Only Code Reviewer (`QualityGate.kt`, `WorkerRuntime.kt`)**: Added glob pattern matching (`**/*.kt`, `*.xml`) for `requiredFiles`, exempted read-only reviewer agents (without `write_file`/`apply_patch`) from the file-change requirement, and added explicit read-only reviewer system guidance so final review tasks complete cleanly instead of deadlocking on permission denials.
+- **Gemini 2.5 / 3 Tool Calling (`LlmGateway.kt`)**: Captured `thoughtSignature` from Gemini `functionCall` response parts and echoed it back (with `"skip_thought_signature_validator"` fallback on cross-provider failover), fixing `HTTP 400: Function call is missing a thought_signature`.
+- **Diagnostic Log Export (`MainActivity.kt`, `ProjectArchiveAndLogs.kt`)**: `Export .txt` now exports the currently selected filter (`All` / `Errors` / `Tools` / `Commands`) instead of always exporting `All`, and Watchdog nudges are classified as `WARN` rather than `ERROR`.
+
 ## 5.1.0 — Projects Hub Overhaul, Full Diagnostic Logs, Project Archive Export/Import, Zero-Nag Auto-Recovery & UI Polish
 
 - **Projects Management Hub (`MainActivity.kt`, `ProjectArchiveAndLogs.kt`)**: Replaced the bare project list with elevated project cards showing status pills, project summary/instructions, progress bar, file/token/error counts, and compact action rows (**Open Workspace**, **Edit Details**, **Full Log**, **Export .zip**, **Delete**), plus overview KPIs and direct **Import .zip / Bundle** support via Android SAF.

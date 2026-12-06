@@ -131,8 +131,14 @@ class WorkerRuntime(
         val brief = buildTaskBrief(state, task.copy(attemptId = attemptId), agent, allSkills, ws.rootDir)
         val permEngine = PermissionEngine(state.autonomyPolicy, approvedActions)
         val messages = ArrayList<LlmMessage>()
-        val ecoHint = if (economyMode) "\n\nECONOMY MODE: Minimize API round-trips — batch multiple write_file calls in a single turn whenever possible, avoid unnecessary list_files/read_file calls for specs already shown in the brief, then run run_validation and complete_task." else ""
-        messages.add(LlmMessage("system", brief.agentInstructions + "\n\nUse the provided workspace tools to inspect, write, validate, and then call complete_task." + ecoHint))
+        val isReadOnlyAgent = "write_file" !in brief.allowedTools && "apply_patch" !in brief.allowedTools
+        val roleHint = if (isReadOnlyAgent) {
+            "\n\nREAD-ONLY REVIEWER MODE: You do NOT have write_file or apply_patch permissions. Never call write_file or apply_patch. Inspect the workspace files, run validation if allowed, and call complete_task with your structured review findings."
+        } else {
+            "\n\nUse the provided workspace tools to inspect, write, validate, and then call complete_task."
+        }
+        val ecoHint = if (economyMode) "\n\nECONOMY MODE: Minimize API round-trips — batch multiple tool calls in a single turn whenever possible, avoid unnecessary repeated list_files/read_file calls, then run run_validation and complete_task." else ""
+        messages.add(LlmMessage("system", brief.agentInstructions + roleHint + ecoHint))
         messages.add(LlmMessage("user", brief.renderPrompt()))
 
         val toolSpecs = buildToolSpecs(brief.allowedTools)
@@ -179,7 +185,7 @@ class WorkerRuntime(
 
                 if (resp.toolCalls.isEmpty()) {
                     messages.add(LlmMessage("assistant", resp.content))
-                    val missingReq = task.requiredFiles.filter { req -> !File(ws.rootDir, req).let { it.isFile && it.length() > 0 } }
+                    val missingReq = if (isReadOnlyAgent) emptyList() else task.requiredFiles.filter { req -> !QualityGate.hasMatchingDeliverable(ws.rootDir, req) }
                     if (missingReq.isNotEmpty() && turn < maxToolTurns - 1) {
                         emit("progress", "Nudging worker to write missing deliverable(s): ${missingReq.joinToString(", ")}")
                         messages.add(LlmMessage("user", "You have not created required file(s): ${missingReq.joinToString(", ")}. Call write_file to create them now, then run run_validation and complete_task."))
@@ -370,7 +376,7 @@ class WorkerRuntime(
             if (lastValidation == null && changed.isNotEmpty()) {
                 lastValidation = backend.runCommand(ws.rootDir, task.validationCommand, 30, cancelFlag)
             }
-            val gate = QualityGate.evaluate(task, ws.rootDir, changed, lastValidation)
+            val gate = QualityGate.evaluate(task, ws.rootDir, changed, lastValidation, readOnlyAgent = isReadOnlyAgent)
             val finalStatus = if (gate.passed) WorkerTaskStatus.UNDER_REVIEW else WorkerTaskStatus.FAILED
             emit(
                 if (gate.passed) "task_completed" else "test_failed",

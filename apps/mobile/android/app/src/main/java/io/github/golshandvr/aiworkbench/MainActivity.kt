@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private lateinit var checkButton: Button
     private var pendingExportProjectId: String? = null
     private var pendingExportLogProjectId: String? = null
+    private var pendingExportLogFilter: DiagnosticLogFilter = DiagnosticLogFilter.ALL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
@@ -403,7 +404,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Diagnostic log copied to clipboard", Toast.LENGTH_SHORT).show()
                 },
                 Ui5.ActionSpec("Export .txt", "secondary") {
-                    pickExportLog(projectId)
+                    pickExportLog(projectId, activeFilter)
                 },
             )))
             box.addView(Ui5.body(this, formatted, role = "mono", color = "text").apply { setTextIsSelectable(true) })
@@ -443,12 +444,14 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQ_EXPORT_PROJECT_ZIP)
     }
 
-    private fun pickExportLog(projectId: String) {
+    private fun pickExportLog(projectId: String, filter: DiagnosticLogFilter = DiagnosticLogFilter.ALL) {
         pendingExportLogProjectId = projectId
+        pendingExportLogFilter = filter
+        val suffix = if (filter == DiagnosticLogFilter.ALL) "" else "-${filter.label.lowercase()}"
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/plain"
-            putExtra(Intent.EXTRA_TITLE, "$projectId-diagnostic-log.txt")
+            putExtra(Intent.EXTRA_TITLE, "$projectId-diagnostic-log$suffix.txt")
         }
         @Suppress("DEPRECATION")
         startActivityForResult(intent, REQ_EXPORT_PROJECT_LOG)
@@ -498,8 +501,9 @@ class MainActivity : Activity() {
                     val res = runCatching {
                         val st = AutonomyRuntimeHolder.projectStore(this, pid).load()
                         val comms = AutonomyRuntimeHolder.observabilityStore(this, pid).loadAll()
+                        val filter = pendingExportLogFilter
                         val txt = ProjectDiagnosticLogBuilder.build(st, comms, AutonomyRuntimeHolder.lastProblem(pid))
-                            .formatText(DiagnosticLogFilter.ALL, 1000)
+                            .formatText(filter, 1000)
                         contentResolver.openOutputStream(uri)?.use { out -> out.write(txt.toByteArray(Charsets.UTF_8)) }
                             ?: throw IOException("Could not open log destination")
                     }
