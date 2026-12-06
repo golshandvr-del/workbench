@@ -7,7 +7,13 @@ import io.github.golshandvr.aiworkbench.autonomy.GlobalConfigStore
 import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
 import io.github.golshandvr.aiworkbench.autonomy.LocalGitManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectManagerEngine
+import io.github.golshandvr.aiworkbench.autonomy.AdrStore
+import io.github.golshandvr.aiworkbench.autonomy.CapabilityRegistryStore
+import io.github.golshandvr.aiworkbench.autonomy.HumanAssistanceQueueStore
+import io.github.golshandvr.aiworkbench.autonomy.MissionStore
+import io.github.golshandvr.aiworkbench.autonomy.ProjectIntelligenceStore
 import io.github.golshandvr.aiworkbench.autonomy.UserFacingProblem
+import io.github.golshandvr.aiworkbench.autonomy.VerificationStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,6 +39,26 @@ object AutonomyRuntimeHolder {
 
     fun projectStore(context: Context, projectId: String): AutonomousProjectStore =
         AutonomousProjectStore(File(projectsRoot(context), projectId).apply { mkdirs() }, projectId)
+
+    fun capabilityStore(context: Context): CapabilityRegistryStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return CapabilityRegistryStore(File(dir, "capabilities.json"))
+    }
+
+    fun intelligenceStore(context: Context, projectId: String): ProjectIntelligenceStore =
+        ProjectIntelligenceStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "intelligence_graph.json"), projectId)
+
+    fun adrStore(context: Context, projectId: String): AdrStore =
+        AdrStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "adrs.json"))
+
+    fun missionStore(context: Context, projectId: String): MissionStore =
+        MissionStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "missions.json"))
+
+    fun verificationStore(context: Context, projectId: String): VerificationStore =
+        VerificationStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "verifications.json"))
+
+    fun assistanceStore(context: Context, projectId: String): HumanAssistanceQueueStore =
+        HumanAssistanceQueueStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "assistance_queue.json"))
 
     fun gitManager(context: Context, projectId: String): LocalGitManager =
         LocalGitManager(File(projectsRoot(context), projectId).apply { mkdirs() }, backend)

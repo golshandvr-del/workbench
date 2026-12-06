@@ -24,6 +24,8 @@ import io.github.golshandvr.aiworkbench.autonomy.ProjectReadinessCheck
 import io.github.golshandvr.aiworkbench.autonomy.RecoveryAction
 import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
 import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
+import io.github.golshandvr.aiworkbench.autonomy.ArchitectureHealthAnalyzer
+import io.github.golshandvr.aiworkbench.autonomy.ProjectCodeIndexer
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
 import java.io.File
@@ -690,6 +692,11 @@ class ProjectWorkspaceActivity : Activity() {
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Project Health Audit", primary = true) {
                 runHealthAuditAsync()
             })
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Architecture & Knowledge Graph") { openArchitectureExplorerAsync() })
+            val pendingHelp = AutonomyRuntimeHolder.assistanceStore(this@ProjectWorkspaceActivity, projectId).pending().size
+            addView(Ui5.button(this@ProjectWorkspaceActivity, if (pendingHelp > 0) "Human Assistance Queue ($pendingHelp Pending)" else "Human Assistance Queue") {
+                openAssistanceQueueDialog()
+            })
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Search Code Across Project") { searchCodeDialog() })
             if (st.commits.isNotEmpty()) {
                 addView(Ui5.button(this@ProjectWorkspaceActivity, "View Color-Coded Diff vs Last Commit") {
@@ -904,6 +911,92 @@ class ProjectWorkspaceActivity : Activity() {
                 )
             }
         }
+    }
+
+
+    private fun openArchitectureExplorerAsync() {
+        globalLoader.start("Indexing Project Knowledge Graph & Architecture Health…")
+        executor.execute {
+            val outcome = runCatching {
+                val pStore = AutonomyRuntimeHolder.projectStore(this, projectId)
+                val st = pStore.load()
+                val intelStore = AutonomyRuntimeHolder.intelligenceStore(this, projectId)
+                val adrs = AutonomyRuntimeHolder.adrStore(this, projectId).loadAll()
+                val lastSha = st.commits.lastOrNull()?.sha.orEmpty()
+                val graph = ProjectCodeIndexer.indexWorkspace(projectId, pStore.filesDir, AutonomyRuntimeHolder.localBackend(), intelStore.load(), lastSha)
+                intelStore.save(graph)
+                val archHealth = ArchitectureHealthAnalyzer.analyze(graph, adrs, st, pStore.filesDir, AutonomyRuntimeHolder.localBackend())
+                Triple(graph, adrs, archHealth)
+            }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                globalLoader.stop()
+                outcome.fold(
+                    onSuccess = { (graph, _, archHealth) ->
+                        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        box.addView(Ui5.statRow(this, listOf(
+                            "${graph.observedFiles.size}" to "FILES",
+                            "${graph.moduleDependencyMap().size}" to "MODULES",
+                            "${archHealth.confirmedIssues.size}" to "ARCH ISSUES",
+                        )))
+                        box.addView(Ui5.button(this, "1. Architecture Tree", primary = true) {
+                            Ui5.sheetDialog(this, "Architecture Tree", Ui5.markdownView(this, graph.renderArchitectureTree()), "Close")
+                        })
+                        box.addView(Ui5.button(this, "2. Dependency Graph") {
+                            Ui5.sheetDialog(this, "Dependency Graph", Ui5.markdownView(this, graph.renderDependencyGraph()), "Close")
+                        })
+                        box.addView(Ui5.button(this, "3. Feature Map") {
+                            Ui5.sheetDialog(this, "Feature Map", Ui5.markdownView(this, graph.renderFeatureMap()), "Close")
+                        })
+                        box.addView(Ui5.button(this, "4. Module Catalog") {
+                            Ui5.sheetDialog(this, "Module Catalog", Ui5.markdownView(this, graph.renderModuleCatalog()), "Close")
+                        })
+                        box.addView(Ui5.button(this, "5. Architecture Decision History (ADRs)") {
+                            val md = AutonomyRuntimeHolder.adrStore(this, projectId).renderHistoryMarkdown()
+                            Ui5.sheetDialog(this, "ADR History", Ui5.markdownView(this, md), "Close")
+                        })
+                        box.addView(Ui5.button(this, "Multi-Dimensional Architecture Health") {
+                            Ui5.sheetDialog(this, "Architecture Health", Ui5.markdownView(this, archHealth.toMarkdown()), "Close")
+                        })
+                        Ui5.sheetDialog(this, "Project Intelligence & Architecture", box, "Close")
+                    },
+                    onFailure = { e ->
+                        val prob = ProblemClassifier.fromThrowable(e, "Index Project Knowledge Graph", projectId)
+                        Ui5.problemDialog(this, prob) { act -> executeRecoveryAction(act) }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun openAssistanceQueueDialog() {
+        val store = AutonomyRuntimeHolder.assistanceStore(this, projectId)
+        val pending = store.pending()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(Ui5.body(this, store.pendingBatchSummary(), color = "text"))
+        if (pending.isEmpty()) {
+            box.addView(Ui5.body(this, "No pending human decisions or image requests. Workers are operating autonomously."))
+        } else {
+            for (req in pending) {
+                val tone = if (req.priority.blockingByDefault) "err" else "warn"
+                box.addView(Ui5.badge(this, "${req.priority.wire} · ${req.category.label}", tone))
+                box.addView(Ui5.title(this, req.title))
+                box.addView(Ui5.body(this, req.description, color = "text"))
+                if (req.preparedInstructions.isNotBlank()) {
+                    box.addView(Ui5.body(this, req.preparedInstructions, role = "mono", color = "text_dim"))
+                }
+                box.addView(Ui5.button(this, "Respond & Resolve ${req.id}", primary = req.priority.blockingByDefault) {
+                    val replyIn = Ui5.input(this, "Your decision or note", minLines = 2)
+                    Ui5.sheetDialog(this, "Resolve ${req.id}", replyIn, "Submit", {
+                        store.resolve(req.id, replyIn.text.toString().trim().ifEmpty { "Approved by owner" })
+                        Toast.makeText(this, "Resolved ${req.id}", Toast.LENGTH_SHORT).show()
+                        render()
+                    }, "Cancel")
+                })
+                box.addView(Ui5.divider(this))
+            }
+        }
+        Ui5.sheetDialog(this, "Human Assistance Queue", box, "Close")
     }
 
     companion object {

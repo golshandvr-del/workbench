@@ -1,7 +1,7 @@
 # AI Workbench Mobile — Android Roadmap
 
 > Dedicated roadmap for the Android application (`apps/mobile`), maintained separately from Desktop (`apps/desktop`) versioning.
-> Current version: **4.7.0** (`versionCode=27`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
+> Current version: **4.8.0** (`versionCode=28`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
 
 ## Completed Milestones
 - **v4.0.0–v4.1.0:** Standalone local-first multi-agent Android platform (Provider adapters for OpenAI-compatible/Anthropic/Gemini, Android Keystore AES-256 vault, Project Manager chat with streaming, DAG Task Scheduler, isolated LocalGitManager, Quality Gate, Foreground Service, Mission Map).
@@ -16,6 +16,13 @@
   - Full auto-failover in `generateDevelopmentPlan()` and `planNextPhase()`, automatic interrupted-task recovery on start, and enabled-worker fallback.
   - Foreground service failure persistence + tappable result notification (`AutonomyForegroundService.kt`).
   - Bounded `events` (300) and `usage` (500) history, zero-wasted-redraw workspace polling, off-main-thread Health Audit, zero `DrawAllocation` in `MissionMapView` & `TimelineView`, 48dp accessible touch targets, and contextual setup help.
+
+- **v4.8.0 (Project Intelligence, Architecture Governance & Autonomous Engineering Foundation):**
+  - Persistent Project Knowledge Graph (`ProjectIntelligence.kt`) separating observed code facts from semantic knowledge with staleness detection and 5 views.
+  - Chief Architect governance (`ArchitectureGovernance.kt`): `RolePermissionMatrix`, persistent `AdrStore` with supersession, `ChangeImpactAnalyzer`, `ChangeScope`, and 8-dimension `ArchitectureHealthAnalyzer`.
+  - Cross-model `MissionState` & bounded `ContextPackageBuilder`, revision-traceable `VerificationStore`, and `WorkerPerformanceAnalyzer` (`MissionContinuity.kt`).
+  - Endpoint-scoped `CapabilityRegistryStore` + `CapabilityRouter` and non-blocking `P0`–`P3` `HumanAssistanceQueueStore` with image magic-byte validation (`CapabilityAndAssistance.kt`).
+  - Verified via 12-scenario `LargeProjectBenchmarkTest`.
 
 ## Next Planned Android Milestones
 - **v4.8.0 (On-Device Instrumentation & Adaptive Device Scheduler):**

@@ -1,5 +1,23 @@
 # AI Workbench Mobile — Changelog
 
+## [4.8.0] - 2026-12-05
+
+### Project Intelligence, Architecture Governance & Autonomous Engineering Foundation
+- **Persistent Project Knowledge Graph (`ProjectIntelligence.kt`):** Separates deterministically observed code facts (`CodeFileFact`: paths, SHA-256 hashes, packages, imports, classes/functions, layers, test flags) from semantic knowledge (`SemanticFeatureNode`, `ModuleResponsibility`, `TechnicalDebtItem`) with confidence, evidence, staleness detection, reverse-dependency queries, and 5 complementary views (Architecture Tree, Dependency Graph, Feature Map, Module Catalog, ADR History).
+- **Chief Architect Role, Persistent ADRs & Change Impact Governance (`ArchitectureGovernance.kt`):**
+  - Enforces a deterministic `RolePermissionMatrix` between Project Manager, Chief Architect, Worker, and Project Owner (PM cannot silently override rejected architecture; Chief Architect cannot expand product scope; disagreements escalate to P0 Human Assistance Requests).
+  - Append-only `AdrStore` (`adrs.json`, schema v1) with full supersession history preservation.
+  - `ChangeImpactAnalyzer` computing affected modules/features, reverse dependents, relevant tests, protected contracts, and ADR conflicts.
+  - Multi-Dimensional `ArchitectureHealthAnalyzer` across 8 evidence-based dimensions (Build/Syntax, Test, Architecture, Dependency, Documentation Consistency, Security secret scan, Maintainability, Feature Integrity) without meaningless single global scores.
+- **Cross-Model Mission Continuity & Verification Registry (`MissionContinuity.kt`):**
+  - Durable `MissionState` (`missions.json`, schema v1) with process-death recovery (`recoverInterruptedMissions()`) and bounded `ContextPackageBuilder` so replacement models resume seamlessly without relying on prior chat history.
+  - Revision-traceable `VerificationStore` (`verifications.json`) distinguishing `NOT_RUN`, `PASSED`, `FAILED`, `PARTIAL`, and `BLOCKED_ENV` (never treating `NOT_RUN` as passed) plus `WorkerPerformanceAnalyzer`.
+- **Model Capability Registry & Asynchronous Human Assistance Queue (`CapabilityAndAssistance.kt`):**
+  - Provider/model/endpoint-scoped `CapabilityRegistryStore` (`capabilities.json`) with `SUPPORTED` / `UNSUPPORTED` / `UNKNOWN` states and `CapabilityRouter`.
+  - Non-blocking `HumanAssistanceQueueStore` (`assistance_queue.json`) with `P0`–`P3` priorities, batching, and full Image Generation Request workflow with PNG/JPEG/WEBP magic-byte validation.
+- **Workspace Integration (`ProjectWorkspaceActivity.kt`, `AutonomyRuntimeHolder.kt`):** Progressive-disclosure **Architecture & Knowledge Graph** explorer (all 5 views + Multi-Dimensional Health) and **Human Assistance Queue** viewer.
+- **Benchmark & Tests:** Added `LargeProjectBenchmarkTest.kt` covering all 12 large-project management scenarios (151 total unit tests passing across Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.7.0] - 2026-12-05
 
 ### Workbench Next — Reliability, Actionable Error Recovery, Automation & Performance
