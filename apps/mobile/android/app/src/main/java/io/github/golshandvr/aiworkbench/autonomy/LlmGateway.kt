@@ -46,6 +46,34 @@ data class LlmToolCall(
     }
 }
 
+object ProviderUrlNormalizer {
+    private val endpointSuffixes = listOf(
+        "/chat/completions",
+        "/completions",
+        "/responses",
+        "/messages",
+        "/models",
+    )
+
+    /** Strips accidental full-endpoint suffixes (e.g. '/chat/completions') so Base URLs work for /models, /auth/key, and chat. */
+    fun normalizeBaseUrl(raw: String): String {
+        var url = raw.trim().trimEnd('/')
+        var changed = true
+        while (changed) {
+            changed = false
+            val lower = url.lowercase()
+            for (suffix in endpointSuffixes) {
+                if (lower.endsWith(suffix)) {
+                    url = url.substring(0, url.length - suffix.length).trimEnd('/')
+                    changed = true
+                    break
+                }
+            }
+        }
+        return url
+    }
+}
+
 data class LlmRequest(
     val projectId: String,
     val taskId: String = "",
@@ -56,6 +84,8 @@ data class LlmRequest(
     val jsonMode: Boolean = false,
     val stream: Boolean = false,
     val maxTokensOverride: Int? = null,
+    val connectTimeoutMs: Int = 20_000,
+    val readTimeoutMs: Int = 90_000,
 )
 
 data class LlmResponse(
@@ -665,7 +695,7 @@ class LlmGateway(
         var quota = provider.quota
         if (provider.baseUrl.contains("openrouter.ai", ignoreCase = true) && apiKey.isNotBlank()) {
             runCatching {
-                val base = provider.baseUrl.trim().trimEnd('/')
+                val base = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
                 val headers = LinkedHashMap<String, String>().apply {
                     put("Authorization", "Bearer $apiKey")
                     put("Accept", "application/json")

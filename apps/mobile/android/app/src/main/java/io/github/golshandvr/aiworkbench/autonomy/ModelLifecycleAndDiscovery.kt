@@ -123,7 +123,7 @@ class OpenAiCompatibleDiscoveryAdapter : ProviderDiscoveryAdapter {
     override fun supports(format: ApiFormat): Boolean = format == ApiFormat.OPENAI_COMPATIBLE
 
     override fun discover(provider: ProviderConnection, apiKey: String, transport: HttpTransport): DiscoveryResult {
-        val base = provider.baseUrl.trim().trimEnd('/')
+        val base = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
         val headers = LinkedHashMap<String, String>().apply {
             if (apiKey.isNotBlank()) put("Authorization", "Bearer $apiKey")
             put("Accept", "application/json")
@@ -148,8 +148,8 @@ class OpenAiCompatibleDiscoveryAdapter : ProviderDiscoveryAdapter {
                 val display = Json.str(obj["name"]).ifEmpty { id }
                 val ctx = Json.int(obj["context_length"]).takeIf { it > 0 } ?: Json.int(obj["context_window"])
                 val pricingObj = Json.obj(obj["pricing"])
-                val promptPrice = Json.str(pricingObj["prompt"]).toDoubleOrNull()?.let { it * 1_000_000.0 }
-                val compPrice = Json.str(pricingObj["completion"]).toDoubleOrNull()?.let { it * 1_000_000.0 }
+                val promptPrice = pricingObj["prompt"]?.toString()?.trim()?.toDoubleOrNull()?.let { it * 1_000_000.0 }
+                val compPrice = pricingObj["completion"]?.toString()?.trim()?.toDoubleOrNull()?.let { it * 1_000_000.0 }
 
                 val (tier, conf, limits, src) = classifyPricing(id, provider.baseUrl, promptPrice, compPrice)
                 val arch = Json.obj(obj["architecture"])
@@ -229,7 +229,7 @@ class GeminiDiscoveryAdapter : ProviderDiscoveryAdapter {
     override fun supports(format: ApiFormat): Boolean = format == ApiFormat.GEMINI
 
     override fun discover(provider: ProviderConnection, apiKey: String, transport: HttpTransport): DiscoveryResult {
-        val base = provider.baseUrl.trim().trimEnd('/')
+        val base = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
         val url = if (apiKey.isNotBlank()) "$base/models?key=$apiKey" else "$base/models"
         return try {
             val resp = transport.execute(HttpRequestSpec("GET", url, mapOf("Accept" to "application/json"), connectTimeoutMs = 12_000, readTimeoutMs = 15_000))
@@ -276,7 +276,7 @@ class AnthropicDiscoveryAdapter : ProviderDiscoveryAdapter {
     override fun supports(format: ApiFormat): Boolean = format == ApiFormat.ANTHROPIC
 
     override fun discover(provider: ProviderConnection, apiKey: String, transport: HttpTransport): DiscoveryResult {
-        val base = provider.baseUrl.trim().trimEnd('/')
+        val base = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
         val headers = LinkedHashMap<String, String>().apply {
             if (apiKey.isNotBlank()) put("x-api-key", apiKey)
             put("anthropic-version", "2023-06-01")
@@ -572,6 +572,8 @@ object ModelTestRunner {
                     projectId = "model-test",
                     agentId = "model-tester",
                     messages = listOf(LlmMessage("user", "Reply with exactly: OK")),
+                    connectTimeoutMs = 10_000,
+                    readTimeoutMs = 15_000,
                 ),
             )
             val elapsed = System.currentTimeMillis() - t0
@@ -606,7 +608,7 @@ object ModelTestRunner {
                 status = if (errCls == ModelTestErrorClass.UNSUPPORTED_FEATURE) ModelTestStatus.UNSUPPORTED else ModelTestStatus.FAILED,
                 errorClass = errCls,
                 durationMs = elapsed,
-                evidence = LogRedactor.redact(e.message.orEmpty().take(200)),
+                evidence = if (errCls == ModelTestErrorClass.MODEL_NOT_FOUND) "Model '${profile.modelId}' was not found on ${provider.name} (HTTP 404). Tap 'Discover Available Models' to pick a valid model ID. Raw: ${LogRedactor.redact(e.message.orEmpty().take(120))}" else LogRedactor.redact(e.message.orEmpty().take(200)),
             )
         } catch (e: Exception) {
             val elapsed = System.currentTimeMillis() - t0

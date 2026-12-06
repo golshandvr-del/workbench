@@ -1,5 +1,12 @@
 # AI Workbench Mobile — Changelog
 
+## [4.9.1] - 2026-12-06
+
+### Critical On-Device Bug Fixes (Real-Phone Feedback)
+- **Fixed HTTP 402/401 Dead-End Loop (`SmartNextActionEngine.kt`, `ProblemRecovery.kt`):** When a task fails due to depleted credits or auth error on one provider and a healthy backup provider (e.g. Google Gemini) is configured, Workspace now promotes **Retry Failed & Continue (<Backup Provider>)** as the primary action instead of trapping the user in a Settings-only loop.
+- **Fixed OpenRouter Free Models Discovery 404 (`LlmGateway.kt`, `ModelLifecycleAndDiscovery.kt`, `ProvidersSettingsActivity.kt`):** Added `ProviderUrlNormalizer.normalizeBaseUrl()` to strip accidental `/chat/completions`, `/completions`, or `/models` suffixes from Base URLs (fixing `.../chat/completions/models` 404s), parsed both numeric (`0`) and string (`"0"`) pricing fields, and made the **Filter: Free Models Only** toggle update in-place without stacking dialogs.
+- **Fixed Infinite Loading on `Test Model` (`LlmGateway.kt`, `ModelLifecycleAndDiscovery.kt`, `ProvidersSettingsActivity.kt`):** Switched `ProvidersSettingsActivity` to a cached thread pool, bound `Test Model` to a single fast attempt (`10s` connect / `15s` read, `0` retries instead of up to 5.5 minutes across 3 retries), guaranteed loader cleanup on every exit path, and surfaced actionable HTTP 404 model-ID guidance.
+
 ## [4.9.0] - 2026-12-06
 
 ### Intelligent Model & Skill Ecosystem + Agent Collaboration Observability

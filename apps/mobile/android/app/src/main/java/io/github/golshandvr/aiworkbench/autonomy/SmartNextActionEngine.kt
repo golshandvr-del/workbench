@@ -327,13 +327,41 @@ object SmartNextActionEngine {
         }
         if (failedTasks.isNotEmpty()) {
             val prob = ProblemClassifier.fromTaskFailure(failedTasks.first(), projectId)
+            val healthyProviders = config.providers.filter { p ->
+                p.enabled && !p.quota.isInCooldown(nowMs) &&
+                    config.modelProfiles.any { m -> m.enabled && m.providerId == p.id }
+            }
+            val retryAction = RecoveryAction(
+                id = RecoveryActionId.RETRY_FAILED_TASKS,
+                label = if (healthyProviders.isNotEmpty()) "Retry Failed & Continue (${healthyProviders.first().name})" else "Retry Failed & Continue Building",
+                description = "Reset failed tasks and resume building with your healthy API provider.",
+            )
+            val primary = if (healthyProviders.isNotEmpty() && prob.primaryAction.id == RecoveryActionId.OPEN_PROVIDER_SETTINGS) {
+                retryAction
+            } else {
+                prob.primaryAction
+            }
+            val secondary = buildList {
+                if (primary.id != prob.primaryAction.id) add(prob.primaryAction)
+                if (primary.id != RecoveryActionId.RETRY_FAILED_TASKS && prob.alternativeActions.none { it.id == RecoveryActionId.RETRY_FAILED_TASKS }) {
+                    add(retryAction)
+                }
+                for (a in prob.alternativeActions) {
+                    if (a.id != primary.id && none { it.id == a.id }) add(a)
+                }
+            }
+            val summaryText = if (healthyProviders.isNotEmpty() && prob.primaryAction.id == RecoveryActionId.OPEN_PROVIDER_SETTINGS) {
+                "${prob.explanation} Healthy API '${healthyProviders.first().name}' is ready — tap below to resume."
+            } else {
+                prob.explanation
+            }
             return NextActionRecommendation(
                 badgeText = "NEEDS ATTENTION · ${failedTasks.size} TASK(S)",
                 tone = "err",
                 title = prob.title,
-                summary = prob.explanation,
-                primaryAction = prob.primaryAction,
-                secondaryActions = prob.alternativeActions,
+                summary = summaryText,
+                primaryAction = primary,
+                secondaryActions = secondary,
                 activeProblem = prob,
                 readiness = readiness,
             )

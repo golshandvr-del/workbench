@@ -33,7 +33,13 @@ import io.github.golshandvr.aiworkbench.autonomy.ModelTestStore
 import io.github.golshandvr.aiworkbench.autonomy.PricingTier
 import io.github.golshandvr.aiworkbench.autonomy.ProjectAutonomousState
 import io.github.golshandvr.aiworkbench.autonomy.ProviderConnection
+import io.github.golshandvr.aiworkbench.autonomy.AutonomousTask
+import io.github.golshandvr.aiworkbench.autonomy.FailureCategory
 import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
+import io.github.golshandvr.aiworkbench.autonomy.ProviderUrlNormalizer
+import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
+import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
+import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.autonomy.RoleRoutingPolicy
 import io.github.golshandvr.aiworkbench.autonomy.SkillRegistryStore
 import io.github.golshandvr.aiworkbench.autonomy.SkillRouter
@@ -272,5 +278,44 @@ class EcosystemAndObservabilityTest {
         val purgedCount = store.purgePayloadsKeepMetadata()
         assertEquals(2, purgedCount)
         assertTrue(store.loadAll().all { it.payloadPurged && it.payload.contains("PURGED") })
+    }
+
+    @Test
+    fun `regression v491 - openrouter chat completions base url normalizes cleanly for discovery and numeric pricing`() {
+        assertEquals("https://openrouter.ai/api/v1", ProviderUrlNormalizer.normalizeBaseUrl("https://openrouter.ai/api/v1/chat/completions"))
+        assertEquals("https://openrouter.ai/api/v1", ProviderUrlNormalizer.normalizeBaseUrl("https://openrouter.ai/api/v1/models/"))
+
+        val prov = ProviderConnection("p-or", "OpenRouter", ApiFormat.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1/chat/completions")
+        val secrets = InMemorySecretStore().apply { put("p-or", "sk-or-1234567890") }
+        var seenUrl = ""
+        val transport = object : HttpTransport {
+            override fun execute(req: HttpRequestSpec, onStreamLine: ((String) -> Unit)?): HttpResponseData {
+                seenUrl = req.url
+                return HttpResponseData(200, """{"data":[{"id":"nvidia/nemotron:free","name":"Nemotron Free","pricing":{"prompt":0,"completion":0}}]}""")
+            }
+        }
+        val res = ModelDiscoveryService.discover(prov, secrets, transport)
+        assertTrue(res.ok)
+        assertEquals("https://openrouter.ai/api/v1/models", seenUrl)
+        assertEquals(PricingTier.FREE_TIER_LIMITED, res.discovered.first().pricingTier)
+    }
+
+    @Test
+    fun `regression v491 - failed 402 task with healthy backup provider promotes retry button instead of dead end`() {
+        val pOr = ProviderConnection("p-or", "OpenRouter", ApiFormat.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", quota = ProviderQuotaStatus(cooldownUntilEpochMs = System.currentTimeMillis() + 3_600_000L))
+        val pGem = ProviderConnection("p-gem", "Google Gemini", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta")
+        val mOr = ModelProfile("m-or", "OR", "p-or", "free-model")
+        val mGem = ModelProfile("m-gem", "Gemini", "p-gem", "gemini-2.5-flash")
+        val cfg = GlobalConfigStore.defaultConfig().copy(providers = listOf(pOr, pGem), modelProfiles = listOf(mOr, mGem), defaultManagerProfileId = "m-or")
+
+        val failedTask = AutonomousTask(
+            id = "T5", title = "QA tests", description = "d", ownerAgentId = "tpl-qa",
+            status = WorkerTaskStatus.FAILED, failureCategory = FailureCategory.PROVIDER_ERROR.wire,
+            lastError = "Insufficient credits (HTTP 402)",
+        )
+        val st = ProjectAutonomousState(projectId = "demo", tasks = listOf(failedTask))
+        val rec = SmartNextActionEngine.evaluate("demo", st, cfg, isRunning = false, hasApiKey = { true })
+        assertEquals(RecoveryActionId.RETRY_FAILED_TASKS, rec.primaryAction.id)
+        assertTrue(rec.primaryAction.label.contains("Google Gemini"))
     }
 }

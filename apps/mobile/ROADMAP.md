@@ -1,7 +1,7 @@
 # AI Workbench Mobile — Android Roadmap
 
 > Dedicated roadmap for the Android application (`apps/mobile`), maintained separately from Desktop (`apps/desktop`) versioning.
-> Current version: **4.9.0** (`versionCode=29`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
+> Current version: **4.9.1** (`versionCode=30`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
 
 ## Completed Milestones
 - **v4.0.0–v4.1.0:** Standalone local-first multi-agent Android platform (Provider adapters for OpenAI-compatible/Anthropic/Gemini, Android Keystore AES-256 vault, Project Manager chat with streaming, DAG Task Scheduler, isolated LocalGitManager, Quality Gate, Foreground Service, Mission Map).

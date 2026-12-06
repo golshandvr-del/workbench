@@ -321,6 +321,9 @@ object ProblemClassifier {
                     label = "Fix API Key in Settings",
                     description = "Update or test your provider API key in Settings.",
                 ),
+                alternativeActions = listOf(
+                    RecoveryAction(RecoveryActionId.RETRY_FAILED_TASKS, "Retry Failed Tasks", "Try again after updating your key or switching providers."),
+                ),
                 technicalDetails = raw,
                 projectId = projectId,
                 taskId = taskId,
@@ -372,6 +375,9 @@ object ProblemClassifier {
                     id = RecoveryActionId.OPEN_PROVIDER_SETTINGS,
                     label = "Switch to Free / Backup Provider",
                     description = "Configure a free-tier model or add a backup API provider.",
+                ),
+                alternativeActions = listOf(
+                    RecoveryAction(RecoveryActionId.RETRY_FAILED_TASKS, "Retry Failed Tasks on Backup API", "Resume failed tasks using your healthy backup provider."),
                 ),
                 technicalDetails = raw,
                 projectId = projectId,
