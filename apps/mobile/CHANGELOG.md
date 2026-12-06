@@ -1,5 +1,23 @@
 # AI Workbench Mobile — Changelog
 
+## [4.7.0] - 2026-12-05
+
+### Workbench Next — Reliability, Actionable Error Recovery, Automation & Performance
+- **Centralized Actionable Error & Guided Recovery (`ProblemRecovery.kt`, `Ui5.problemDialog`):** Replaced raw error popups with structured `UserFacingProblem` dialogs featuring plain-language explanations, explicit data-safety guarantees, likely causes, one-tap recovery actions, and expandable technical details + diagnostic IDs (`DIAG-*`).
+- **Unified Smart Next Action Engine & Automatic Readiness Check (`SmartNextActionEngine.kt`, `MainActivity.kt`, `ProjectWorkspaceActivity.kt`):** Home and Project Workspace now share a single state-aware recommendation engine and run deterministic pre-flight readiness checks (API keys, provider cooldowns, enabled workers, DAG cycles, storage, budget) before launching autonomous runs.
+- **Actionable Project Health Audit (`ProjectHealth.kt`, `Ui5.healthAuditDialog`):** Separates Verified Failures, Warnings, Unknown Conditions, and Recommendations with direct one-tap fix buttons; honestly reports `NOT_VERIFIED` when no workspace checks have run; executes off the main thread.
+- **Reliability & Automation Fixes (`WorkerRuntime.kt`, `ProjectManagerEngine.kt`, `AutonomyForegroundService.kt`, `WorkspaceRegistry.kt`):**
+  - Added Intelligent Worker Watchdog to stop repeated identical tool-call loops and consecutive permission denials instead of burning 12 turns.
+  - Fixed missing auto-failover in `generateDevelopmentPlan()` and `planNextPhase()`.
+  - Wired automatic interrupted-task recovery (`recoverInterruptedTasks()`) at run start and enabled-worker fallback when a task's assigned agent is disabled.
+  - Persisted foreground service failures into project events + `AutonomyRuntimeHolder` with a tappable recovery notification.
+  - Bounded `events` (300) and `usage` (500) history to prevent unbounded state growth.
+- **Performance, Accessibility & Lint (`MissionMapView.kt`, `TimelineView.kt`, `BottomBar5.kt`, `StrictJson.kt`, `Ui5.kt`, `ProvidersSettingsActivity.kt`):**
+  - Eliminated all 5 `DrawAllocation` lint warnings, `DefaultLocale`, `ViewConstructor`, and `Overdraw` warnings.
+  - Eliminated redundant full-screen redraws during workspace live polling (redraws only when `stateRevision` or `liveStatus` changes) and fixed `MainActivity` executor shutdown.
+  - Enforced 48dp minimum touch targets on buttons/chips, added TalkBack `contentDescription` on badges/chips/MissionMap/loaders, added Smart Troubleshooting Center in Events tab, and added Contextual Setup Help in Provider Settings.
+- **Tests:** Added `ProblemRecoveryAndAutomationTest.kt` (147 total unit tests passing across Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.6.0] - 2026-12-05
 
 ### Smart API Quota Tracker, Auto-Failover & Free-Tier Economy Mode
