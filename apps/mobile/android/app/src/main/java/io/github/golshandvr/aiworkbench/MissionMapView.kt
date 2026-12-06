@@ -52,6 +52,7 @@ class MissionMapView(context: Context) : View(context) {
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val path = Path()
     private val rect = RectF()
+    private val colDash = DashPathEffect(floatArrayOf(4f, 4f), 0f)
 
     /** True when the system asks for no animation (Settings → Accessibility → Remove animations). */
     fun reduceMotion(): Boolean = try {
@@ -115,7 +116,7 @@ class MissionMapView(context: Context) : View(context) {
         val l = lay
         val cols = Json.list(model["columns"]).map { Json.obj(it) }
         // version columns: dashed lines and monospace labels
-        stroke.strokeWidth = 1f; stroke.color = tok("line"); stroke.pathEffect = DashPathEffect(floatArrayOf(4f, 4f), 0f)
+        stroke.strokeWidth = 1f; stroke.color = tok("line"); stroke.pathEffect = colDash
         text.typeface = Typeface.MONOSPACE; text.textSize = 11f
         cols.forEachIndexed { i, c ->
             val x = l.colX[i] - Tokens5.GEOMETRY.getValue("col_gap") / 2f

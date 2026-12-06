@@ -10,14 +10,18 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.PermissionAction
+import io.github.golshandvr.aiworkbench.autonomy.ProblemClassifier
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Foreground service for durable autonomous multi-agent execution on Android (ADR-010).
+ * Foreground service for durable autonomous multi-agent execution on Android (ADR-010, v4.7.0).
  *
- * Displays a persistent notification with live task status and a Stop action so
- * background execution remains visible and resilient under Android Doze limits.
+ * Displays a persistent notification with live task status and a Stop action, persists
+ * classified runtime errors into project state + [AutonomyRuntimeHolder], and posts a
+ * tappable completion/recovery notification so failures are never silent.
  */
 class AutonomyForegroundService : Service() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -44,7 +48,7 @@ class AutonomyForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildNotification(projectId, "Running autonomous agents…")
+        val notification = buildOngoingNotification(projectId, "Running autonomous agents…")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -58,12 +62,44 @@ class AutonomyForegroundService : Service() {
             val cancelFlag = AutonomyRuntimeHolder.beginRun(projectId)
             try {
                 val engine = AutonomyRuntimeHolder.engineFor(this, projectId)
-                engine.runAutonomousCycle(approvedActions = approved, cancelFlag = cancelFlag) { ev ->
+                val summary = engine.runAutonomousCycle(approvedActions = approved, cancelFlag = cancelFlag) { ev ->
                     AutonomyRuntimeHolder.recordLiveStatus(projectId, ev.message)
-                    updateNotification(projectId, ev.message.take(100))
+                    updateOngoingNotification(projectId, ev.message.take(100))
                 }
+                val resultText = when {
+                    summary.waitingApprovals.isNotEmpty() ->
+                        "Paused: ${summary.waitingApprovals.size} approval(s) needed — tap to review"
+                    summary.failedTasks.isNotEmpty() ->
+                        "Stopped with ${summary.failedTasks.size} issue(s) — tap for guided recovery"
+                    summary.completedTasks.isNotEmpty() ->
+                        "Completed ${summary.completedTasks.size} task(s) (${summary.mergedFiles.size} files) — tap to inspect"
+                    else -> null
+                }
+                if (resultText != null) postResultNotification(projectId, resultText)
             } catch (e: Exception) {
-                updateNotification(projectId, "Stopped: ${e.message?.take(80) ?: "error"}")
+                val cfg = AutonomyRuntimeHolder.configStore(this).load()
+                val resetMs = cfg.providers.filter { it.enabled }.minOfOrNull { it.quota.effectiveResetMs() } ?: 0L
+                val problem = ProblemClassifier.fromThrowable(
+                    error = e,
+                    attemptedAction = "Run autonomous workers for $projectId",
+                    projectId = projectId,
+                    quotaResetMs = resetMs,
+                )
+                AutonomyRuntimeHolder.recordLastProblem(projectId, problem)
+                runCatching {
+                    AutonomyRuntimeHolder.projectStore(this, projectId).update { cur ->
+                        cur.copy(
+                            events = cur.events + ExecutionEvent(
+                                id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                                projectId = projectId,
+                                agentId = "project-manager",
+                                type = "error",
+                                message = "[${problem.code}] ${problem.title}: ${problem.blockerReason.take(120)}",
+                            ),
+                        )
+                    }
+                }
+                postResultNotification(projectId, "${problem.title} — tap to fix")
             } finally {
                 AutonomyRuntimeHolder.endRun(projectId)
                 stopSelf()
@@ -90,22 +126,47 @@ class AutonomyForegroundService : Service() {
         }
     }
 
-    private fun updateNotification(projectId: String, text: String) {
+    private fun updateOngoingNotification(projectId: String, text: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(projectId, text))
+        nm.notify(NOTIF_ID, buildOngoingNotification(projectId, text))
     }
 
-    private fun buildNotification(projectId: String, text: String): Notification {
+    private fun postResultNotification(projectId: String, text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, ProjectWorkspaceActivity::class.java).apply {
+            putExtra(ProjectWorkspaceActivity.EXTRA_PROJECT_ID, projectId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openPending = PendingIntent.getActivity(this, projectId.hashCode(), openIntent, piFlags)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val n = builder
+            .setContentTitle("AI Workbench — $projectId")
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+        nm.notify(NOTIF_RESULT_ID, n)
+    }
+
+    private fun buildOngoingNotification(projectId: String, text: String): Notification {
         val stopIntent = Intent(this, AutonomyForegroundService::class.java).apply {
             action = ACTION_STOP
             putExtra(EXTRA_PROJECT_ID, projectId)
         }
-        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
+        val openIntent = Intent(this, ProjectWorkspaceActivity::class.java).apply {
+            putExtra(ProjectWorkspaceActivity.EXTRA_PROJECT_ID, projectId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val stopPending = PendingIntent.getService(this, 1, stopIntent, piFlags)
+        val openPending = PendingIntent.getActivity(this, 2, openIntent, piFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -118,6 +179,7 @@ class AutonomyForegroundService : Service() {
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
+            .setContentIntent(openPending)
             .addAction(Notification.Action.Builder(null, "Stop", stopPending).build())
             .build()
     }
@@ -125,6 +187,7 @@ class AutonomyForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "aiwb_autonomy_channel"
         const val NOTIF_ID = 4101
+        const val NOTIF_RESULT_ID = 4102
         const val ACTION_RUN = "io.github.golshandvr.aiworkbench.ACTION_RUN_AUTONOMY"
         const val ACTION_STOP = "io.github.golshandvr.aiworkbench.ACTION_STOP_AUTONOMY"
         const val EXTRA_PROJECT_ID = "project_id"

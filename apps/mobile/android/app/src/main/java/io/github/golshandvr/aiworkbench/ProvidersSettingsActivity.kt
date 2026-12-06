@@ -149,7 +149,12 @@ class ProvidersSettingsActivity : Activity() {
                         append("\nCredits remaining: \$${"%.3f".format(p.quota.creditsRemainingUsd)}")
                     }
                     if (p.quota.isInCooldown(now)) {
-                        append("\nQuota resets in: ${QuotaParser.formatCountdown(p.quota.effectiveResetMs(), now)}")
+                        val resetInfo = if (p.quota.hasProviderResetTime(now)) {
+                            "Quota resets in: ${QuotaParser.formatCountdown(p.quota.resetAtEpochMs, now)}"
+                        } else {
+                            "Cooling down (~${QuotaParser.formatCountdown(p.quota.cooldownUntilEpochMs, now)}; exact reset time not provided)"
+                        }
+                        append("\n$resetInfo")
                     }
                     if (p.lastError.isNotBlank()) append("\nLast error: ${p.lastError.take(120)}")
                 }
@@ -168,6 +173,18 @@ class ProvidersSettingsActivity : Activity() {
             }
             addView(Ui5.button(this@ProvidersSettingsActivity, "Quick Add from Preset (OpenRouter / Groq / Gemini…)", primary = true) { presetPickerDialog() })
             addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.provider_add)) { addProviderDialog(null) })
+            addView(Ui5.button(this@ProvidersSettingsActivity, "Setup Help: Base URL, Tool Calling & Autonomy") {
+                val helpMd = "# Quick Setup Guide\n\n" +
+                    "## What is a Base URL?\n" +
+                    "- The API endpoint of your AI provider (e.g. https://openrouter.ai/api/v1 or https://api.groq.com/openai/v1). Presets fill this automatically.\n\n" +
+                    "## Tool-Calling Compatibility\n" +
+                    "- Autonomous workers need models that support function/tool calling (such as Llama 3.3 70B, Gemini 2.5 Flash, GPT-4o-mini, or Claude 3.5 Sonnet).\n\n" +
+                    "## Autonomy Levels\n" +
+                    "- MANUAL: Asks permission before file writes and commands.\n" +
+                    "- SUPERVISED (recommended): Runs workspace writes automatically, pauses for deletions, large edits, or installs.\n" +
+                    "- AUTONOMOUS: Runs within your project workspace and budget limits automatically."
+                Ui5.sheetDialog(this@ProvidersSettingsActivity, "Setup & Autonomy Help", Ui5.markdownView(this@ProvidersSettingsActivity, helpMd), "Got It")
+            })
         })
 
         // 2. Model Profiles

@@ -21,6 +21,8 @@ import android.widget.ArrayAdapter
 import android.widget.Spinner
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.ProjectBlueprints
+import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
+import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Project
 import io.github.golshandvr.aiworkbench.core.ProjectStore
@@ -178,29 +180,53 @@ class MainActivity : Activity() {
     private fun homePage() {
         val last = lastProject()
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val vault = AutonomyRuntimeHolder.secretVault(this)
+        val lastStore = last?.let { AutonomyRuntimeHolder.projectStore(this, it) }
+        val lastState = lastStore?.load()
+        val rec = SmartNextActionEngine.evaluate(
+            projectId = last,
+            state = lastState,
+            config = cfg,
+            isRunning = last != null && AutonomyRuntimeHolder.isRunning(last),
+            liveStatus = last?.let { AutonomyRuntimeHolder.liveStatus(it) }.orEmpty(),
+            lastRuntimeProblem = last?.let { AutonomyRuntimeHolder.lastProblem(it) },
+            filesDir = lastStore?.filesDir,
+            hasApiKey = { pid -> vault.has(pid) },
+        )
+
+        card("Smart Next Step") {
+            addView(Ui5.badge(this@MainActivity, rec.badgeText, rec.tone))
+            addView(Ui5.title(this@MainActivity, rec.title))
+            addView(Ui5.body(this@MainActivity, rec.summary, color = "text"))
+            addView(Ui5.button(this@MainActivity, rec.primaryAction.label, primary = true) {
+                when (rec.primaryAction.id) {
+                    RecoveryActionId.OPEN_PROVIDER_SETTINGS ->
+                        startActivity(Intent(this@MainActivity, ProvidersSettingsActivity::class.java))
+                    RecoveryActionId.OPEN_AGENTS_LIBRARY ->
+                        startActivity(Intent(this@MainActivity, LibraryActivity::class.java))
+                    RecoveryActionId.CREATE_PROJECT ->
+                        createAutonomousProjectDialog()
+                    else -> if (last != null) openWorkspace(last) else createAutonomousProjectDialog()
+                }
+            })
+        }
+
         card(getString(R.string.home_caps)) {
-            addView(Ui5.body(this@MainActivity, getString(R.string.home_lead)))
             addView(Ui5.statRow(this@MainActivity, listOf(
-                "${cfg.providers.size}" to "APIS",
-                "${cfg.modelProfiles.size}" to "MODELS",
+                "${cfg.providers.count { it.enabled }}" to "APIS",
+                "${cfg.modelProfiles.count { it.enabled }}" to "MODELS",
                 "${cfg.agentTemplates.count { it.enabled }}" to "WORKERS",
             )))
             addView(Ui5.badge(this@MainActivity, "MODE: ${cfg.defaultPolicy.level.wire}", "active"))
-            if (last != null) {
-                val st = AutonomyRuntimeHolder.projectStore(this@MainActivity, last).load()
-                val activeCount = st.tasks.count { it.status.isActive() }
-                val doneCount = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
-                val pendingApr = st.approvals.count { it.status == ApprovalStatus.PENDING }
+            if (last != null && lastState != null) {
+                val activeCount = lastState.tasks.count { it.status.isActive() }
+                val doneCount = lastState.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+                val pendingApr = lastState.approvals.count { it.status == ApprovalStatus.PENDING }
                 addView(Ui5.title(this@MainActivity, getString(R.string.home_recent, last)))
-                addView(Ui5.body(this@MainActivity, "Tasks: $doneCount/${st.tasks.size} accepted · Active: $activeCount · Pending approvals: $pendingApr"))
-                addView(Ui5.button(this@MainActivity, getString(R.string.home_continue, last), primary = true) { openWorkspace(last) })
+                addView(Ui5.body(this@MainActivity, "Tasks: $doneCount/${lastState.tasks.size} accepted · Active: $activeCount · Pending approvals: $pendingApr"))
+                addView(Ui5.button(this@MainActivity, getString(R.string.home_continue, last)) { openWorkspace(last) })
             }
-            addView(Ui5.button(this@MainActivity, getString(R.string.standalone_new_project), primary = last == null) { createAutonomousProjectDialog() })
-            if (cfg.providers.isEmpty()) {
-                addView(Ui5.button(this@MainActivity, getString(R.string.providers_open)) {
-                    startActivity(Intent(this@MainActivity, ProvidersSettingsActivity::class.java))
-                })
-            }
+            addView(Ui5.button(this@MainActivity, getString(R.string.standalone_new_project)) { createAutonomousProjectDialog() })
         }
     }
 

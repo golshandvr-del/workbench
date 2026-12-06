@@ -19,6 +19,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.golshandvr.aiworkbench.core.Shell5
+import io.github.golshandvr.aiworkbench.autonomy.HealthFinding
+import io.github.golshandvr.aiworkbench.autonomy.ProblemSeverity
+import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthReport
+import io.github.golshandvr.aiworkbench.autonomy.RecoveryAction
+import io.github.golshandvr.aiworkbench.autonomy.UserFacingProblem
 import io.github.golshandvr.aiworkbench.core.Tokens5
 import kotlin.math.roundToInt
 
@@ -113,9 +118,11 @@ object Ui5 {
         background = RippleDrawable(ColorStateList.valueOf(press), shape(ctx, fill, radius, if (primary) null else c(ctx, "line")), null)
         setTextColor(if (primary) c(ctx, "active_text") else c(ctx, "text"))
         gravity = Gravity.CENTER
-        minHeight = dp(ctx, 44)
+        minHeight = dp(ctx, 48)
+        minimumHeight = dp(ctx, 48)
         val h = dp(ctx, 14)
-        setPadding(h, 0, h, 0)
+        val v = dp(ctx, 8)
+        setPadding(h, v, h, v)
         layoutParams = matchWrap(ctx, 8)
         setOnClickListener { onClick() }
     }
@@ -150,6 +157,7 @@ object Ui5 {
         }
         return TextView(ctx).apply {
             this.text = text.uppercase()
+            contentDescription = "Status: $text"
             textSize = sp("label_caps")
             typeface = SANS_BOLD
             letterSpacing = 0.05f
@@ -371,6 +379,192 @@ object Ui5 {
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (ctx.resources.displayMetrics.heightPixels * 0.82f).toInt())
+        }
+        dlg.show()
+    }
+
+    /**
+     * Structured actionable problem dialog (v4.7.0).
+     * Shows plain-language explanation, data-safety reassurance, likely cause,
+     * one-tap primary & alternative recovery actions, and expandable technical details.
+     */
+    fun problemDialog(
+        ctx: Context,
+        problem: UserFacingProblem,
+        onAction: (RecoveryAction) -> Unit,
+    ) {
+        val dlg = Dialog(ctx)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(badge(ctx, "${problem.severity.label} · ${problem.code}", problem.severity.badgeTone))
+        body.addView(body(ctx, problem.explanation, color = "text"))
+        body.addView(badge(ctx, "DATA SAFETY", "ok"))
+        body.addView(body(ctx, problem.dataSafetyNote, color = "text_dim"))
+        if (problem.likelyCause.isNotBlank()) {
+            body.addView(caps(ctx, "Most Likely Cause"))
+            body.addView(body(ctx, problem.likelyCause, color = "text"))
+        }
+        if (problem.primaryAction.description.isNotBlank()) {
+            body.addView(caps(ctx, "Recommended Fix"))
+            body.addView(body(ctx, problem.primaryAction.description, color = "text_dim"))
+        }
+        body.addView(button(ctx, problem.primaryAction.label, primary = true) {
+            dlg.dismiss()
+            onAction(problem.primaryAction)
+        })
+        for (alt in problem.alternativeActions) {
+            body.addView(button(ctx, alt.label, primary = false) {
+                dlg.dismiss()
+                onAction(alt)
+            })
+        }
+        val techBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(caps(ctx, "Diagnostic Reference: ${problem.diagnosticId}"))
+            addView(body(
+                ctx,
+                "Attempted: ${problem.attemptedAction}\nBlocker: ${problem.blockerReason}" +
+                    (if (problem.technicalDetails.isNotBlank()) "\nDetails: ${problem.technicalDetails.take(1200)}" else ""),
+                role = "mono",
+                color = "text_dim",
+            ).apply { setTextIsSelectable(true) })
+        }
+        val toggleBtn = button(ctx, "Show Technical Details (${problem.diagnosticId})") {
+            techBox.visibility = if (techBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        body.addView(divider(ctx))
+        body.addView(toggleBtn)
+        body.addView(techBox)
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(ctx, c(ctx, "raised"), 16, c(ctx, "line"))
+            val p = dp(ctx, 18)
+            setPadding(p, p, p, p)
+        }
+        container.addView(TextView(ctx).apply {
+            text = problem.title
+            textSize = sp("title") + 1f
+            typeface = SANS_BOLD
+            setTextColor(c(ctx, "text"))
+            layoutParams = matchWrap(ctx, 10)
+        })
+        container.addView(divider(ctx))
+        container.addView(ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(body)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        })
+        container.addView(divider(ctx))
+        container.addView(button(ctx, "Dismiss") { dlg.dismiss() })
+
+        val outer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val m = dp(ctx, 14)
+            setPadding(m, m, m, m)
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        dlg.setContentView(outer)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (ctx.resources.displayMetrics.heightPixels * 0.85f).toInt())
+        }
+        dlg.show()
+    }
+
+    /** Actionable Project Health Audit dialog with direct one-tap fix buttons (v4.7.0). */
+    fun healthAuditDialog(
+        ctx: Context,
+        report: ProjectHealthReport,
+        onAction: (RecoveryAction) -> Unit,
+    ) {
+        val dlg = Dialog(ctx)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+        val tone = when (report.grade) {
+            "HEALTHY" -> "ok"
+            "GOOD" -> "active"
+            "NOT_VERIFIED" -> "muted"
+            else -> "err"
+        }
+        body.addView(badge(ctx, "${report.grade} · ${report.checksExecuted} CHECK(S) RUN", tone))
+        body.addView(statRow(ctx, listOf(
+            "${report.fileCount}" to "FILES",
+            "${report.verifiedFailures.size}" to "FAILURES",
+            "${report.warnings.size}" to "WARNINGS",
+        )))
+        body.addView(body(
+            ctx,
+            "Accepted tasks: ${report.acceptedTasks}/${report.totalTasks} · Local snapshots: ${report.commitCount} · Lines: ${report.totalLines}",
+            color = "text_dim",
+        ))
+
+        fun addGroup(header: String, items: List<HealthFinding>) {
+            if (items.isEmpty()) return
+            body.addView(divider(ctx))
+            body.addView(caps(ctx, "$header (${items.size})"))
+            for (f in items) {
+                body.addView(badge(ctx, f.severity.label, f.severity.badgeTone))
+                body.addView(title(ctx, f.title))
+                body.addView(body(ctx, f.explanation, color = "text"))
+                if (f.evidence.isNotBlank()) {
+                    body.addView(body(ctx, "Evidence: ${f.evidence}", role = "mono", color = "text_dim"))
+                }
+                body.addView(body(ctx, "Fix: ${f.recommendedSolution}", color = "text_dim"))
+                val act = f.recoveryAction
+                if (act != null) {
+                    body.addView(button(ctx, act.label, primary = f.severity == ProblemSeverity.BLOCKING_ERROR || f.safeAutoRepair) {
+                        dlg.dismiss()
+                        onAction(act)
+                    })
+                }
+            }
+        }
+
+        addGroup("Verified Failures", report.verifiedFailures)
+        addGroup("Warnings", report.warnings)
+        addGroup("Unknown / Not Verified", report.unknownConditions)
+        addGroup("Recommendations", report.recommendations)
+
+        if (report.structuredFindings.isEmpty()) {
+            body.addView(divider(ctx))
+            body.addView(body(ctx, "All executed checks passed with no issues found.", color = "text"))
+        }
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(ctx, c(ctx, "raised"), 16, c(ctx, "line"))
+            val p = dp(ctx, 18)
+            setPadding(p, p, p, p)
+        }
+        container.addView(TextView(ctx).apply {
+            text = "Project Health Audit"
+            textSize = sp("title") + 1f
+            typeface = SANS_BOLD
+            setTextColor(c(ctx, "text"))
+            layoutParams = matchWrap(ctx, 10)
+        })
+        container.addView(divider(ctx))
+        container.addView(ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(body)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        })
+        container.addView(divider(ctx))
+        container.addView(button(ctx, "Close", primary = true) { dlg.dismiss() })
+
+        val outer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val m = dp(ctx, 14)
+            setPadding(m, m, m, m)
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        dlg.setContentView(outer)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (ctx.resources.displayMetrics.heightPixels * 0.85f).toInt())
         }
         dlg.show()
     }

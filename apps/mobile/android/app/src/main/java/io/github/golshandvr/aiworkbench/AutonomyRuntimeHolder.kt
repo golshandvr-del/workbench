@@ -7,16 +7,19 @@ import io.github.golshandvr.aiworkbench.autonomy.GlobalConfigStore
 import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
 import io.github.golshandvr.aiworkbench.autonomy.LocalGitManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectManagerEngine
+import io.github.golshandvr.aiworkbench.autonomy.UserFacingProblem
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared runtime coordinator for the Android autonomous platform (ADR-010, v4.1.0).
+ * Shared runtime coordinator for the Android autonomous platform (ADR-010, upgraded v4.7.0).
+ * Tracks active runs, live status messages, and structured runtime problems for guided recovery.
  */
 object AutonomyRuntimeHolder {
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val liveStatuses = ConcurrentHashMap<String, String>()
+    private val lastProblems = ConcurrentHashMap<String, UserFacingProblem>()
     private val backend = AndroidLocalExecutionBackend()
 
     fun projectsRoot(context: Context): File = File(context.applicationContext.filesDir, "projects").apply { mkdirs() }
@@ -67,9 +70,20 @@ object AutonomyRuntimeHolder {
         liveStatuses[projectId] = message.take(140)
     }
 
+    fun lastProblem(projectId: String): UserFacingProblem? = lastProblems[projectId]
+
+    fun recordLastProblem(projectId: String, problem: UserFacingProblem) {
+        lastProblems[projectId] = problem
+    }
+
+    fun clearLastProblem(projectId: String) {
+        lastProblems.remove(projectId)
+    }
+
     fun beginRun(projectId: String): AtomicBoolean {
         val flag = AtomicBoolean(false)
         cancelFlags[projectId] = flag
+        lastProblems.remove(projectId)
         liveStatuses[projectId] = "Starting autonomous workers…"
         return flag
     }

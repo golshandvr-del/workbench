@@ -21,6 +21,8 @@ class TimelineView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val laneH = 40 * density
+    private val versionDash = DashPathEffect(floatArrayOf(8 * density, 6 * density), 0f)
+    private val labelRowEnd = FloatArray(LABEL_ROWS)
     private val top = (16 + 13 * LABEL_ROWS) * density
     private val left = 110 * density
     private var zoom = 1f
@@ -66,14 +68,14 @@ class TimelineView(context: Context) : View(context) {
             canvas.drawLine(left, y, width.toFloat(), y, grid)
             canvas.drawText(lane.removePrefix("agent-").take(14), 8 * density, y + 4 * density, text)
         }
-        val rowEnd = FloatArray(LABEL_ROWS) { -1e9f }   // labels that would overlap go one row up
+        labelRowEnd.fill(-1e9f); val rowEnd = labelRowEnd   // labels that would overlap go one row up
         for (v in model.versions.sortedBy { it.t }) {
             val xv = x(v.t)
             if (xv < left || xv > width) continue
             val row = (0 until LABEL_ROWS).firstOrNull { rowEnd[it] < xv } ?: (LABEL_ROWS - 1)
             rowEnd[row] = xv + muted.measureText(v.label) + 6 * density
             line.color = if (v.released) tok("go") else tok("version")
-            line.pathEffect = if (v.released) null else DashPathEffect(floatArrayOf(8 * density, 6 * density), 0f)
+            line.pathEffect = if (v.released) null else versionDash
             canvas.drawLine(xv, top - 6 * density, xv, top + laneH * lanes.size, line)
             canvas.drawText(v.label, xv + 3 * density, top - 10 * density - row * 13 * density, muted)
         }

@@ -19,6 +19,11 @@ import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
 import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthAudit
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
+import io.github.golshandvr.aiworkbench.autonomy.ProblemClassifier
+import io.github.golshandvr.aiworkbench.autonomy.ProjectReadinessCheck
+import io.github.golshandvr.aiworkbench.autonomy.RecoveryAction
+import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
+import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
 import java.io.File
@@ -44,16 +49,23 @@ class ProjectWorkspaceActivity : Activity() {
     private lateinit var globalLoader: LiveStageLoader
     private var chatLoader: LiveStageLoader? = null
     private var activeTab = "chat"
+    private var lastRenderedRev = -1
+    private var lastRenderedLive = ""
+    private var lastRenderedRunning = false
 
     private val tabs = listOf("chat" to "PM Chat", "team" to "AI Team", "files" to "Files", "events" to "Events")
 
     private val livePoller = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
-            if (AutonomyRuntimeHolder.isRunning(projectId)) {
-                if (activeTab == "team" || activeTab == "events") render()
+            val runningNow = AutonomyRuntimeHolder.isRunning(projectId)
+            val liveNow = AutonomyRuntimeHolder.liveStatus(projectId)
+            val revNow = AutonomyRuntimeHolder.projectStore(this@ProjectWorkspaceActivity, projectId).load().stateRevision
+            val changed = runningNow != lastRenderedRunning || liveNow != lastRenderedLive || revNow != lastRenderedRev
+            if (runningNow) {
+                if (changed && (activeTab == "team" || activeTab == "events")) render()
                 main.postDelayed(this, 1500L)
-            } else {
+            } else if (changed) {
                 render()
             }
         }
@@ -189,6 +201,16 @@ class ProjectWorkspaceActivity : Activity() {
     }
 
     private fun startAutonomousRun() {
+        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+        val st = store.load()
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val vault = AutonomyRuntimeHolder.secretVault(this)
+        val readiness = ProjectReadinessCheck.evaluate(st, cfg, store.filesDir, { pid -> vault.has(pid) })
+        if (!readiness.ready) {
+            Ui5.problemDialog(this, readiness.blockers.first()) { act -> executeRecoveryAction(act) }
+            return
+        }
+        AutonomyRuntimeHolder.clearLastProblem(projectId)
         AutonomyForegroundService.start(this, projectId)
         switchToTab("team")
         main.removeCallbacks(livePoller)
@@ -196,7 +218,110 @@ class ProjectWorkspaceActivity : Activity() {
         Toast.makeText(this, "Autonomous workers started — watching live progress", Toast.LENGTH_SHORT).show()
     }
 
+    private fun runHealthAuditAsync() {
+        globalLoader.start("Running Project Health Audit…")
+        executor.execute {
+            val outcome = runCatching {
+                val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+                val st = store.load()
+                val cfg = AutonomyRuntimeHolder.configStore(this).load()
+                ProjectHealthAudit.analyze(st, store.filesDir, AutonomyRuntimeHolder.localBackend(), cfg)
+            }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                globalLoader.stop()
+                outcome.fold(
+                    onSuccess = { report -> Ui5.healthAuditDialog(this, report) { act -> executeRecoveryAction(act) } },
+                    onFailure = { e ->
+                        val prob = ProblemClassifier.fromThrowable(e, "Run Project Health Audit", projectId)
+                        Ui5.problemDialog(this, prob) { act -> executeRecoveryAction(act) }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun executeRecoveryAction(action: RecoveryAction) {
+        when (action.id) {
+            RecoveryActionId.OPEN_PROVIDER_SETTINGS, RecoveryActionId.TEST_PROVIDER ->
+                startActivity(Intent(this, ProvidersSettingsActivity::class.java))
+            RecoveryActionId.OPEN_AGENTS_LIBRARY ->
+                startActivity(Intent(this, LibraryActivity::class.java))
+            RecoveryActionId.CLEAR_COOLDOWN -> {
+                AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                    cfg.copy(providers = cfg.providers.map { p ->
+                        p.copy(quota = p.quota.copy(cooldownUntilEpochMs = 0L, resetAtEpochMs = 0L, lastMessage = "Cooldown cleared"))
+                    })
+                }
+                AutonomyRuntimeHolder.clearLastProblem(projectId)
+                Toast.makeText(this, "Provider cooldown cleared", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            RecoveryActionId.RETRY_FAILED_TASKS -> {
+                AutonomyRuntimeHolder.clearLastProblem(projectId)
+                AutonomyRuntimeHolder.engineFor(this, projectId).retryFailedTasks()
+                startAutonomousRun()
+            }
+            RecoveryActionId.RESUME_INTERRUPTED_TASKS -> {
+                AutonomyRuntimeHolder.clearLastProblem(projectId)
+                AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
+                AutonomyRuntimeHolder.engineFor(this, projectId).retryFailedTasks()
+                startAutonomousRun()
+            }
+            RecoveryActionId.REASSIGN_WORKER, RecoveryActionId.OPEN_TEAM_TAB, RecoveryActionId.REVIEW_APPROVALS ->
+                switchToTab("team")
+            RecoveryActionId.OPEN_FILES_TAB ->
+                switchToTab("files")
+            RecoveryActionId.OPEN_PM_CHAT ->
+                switchToTab("chat")
+            RecoveryActionId.OPEN_EVENTS_TAB ->
+                switchToTab("events")
+            RecoveryActionId.CREATE_STARTER_INSTRUCTIONS -> {
+                AutonomyRuntimeHolder.projectStore(this, projectId).update { cur ->
+                    cur.copy(projectInstructions = "Write clean, modular code with clear error handling, validate syntax before completing, and include focused unit tests.")
+                }
+                Toast.makeText(this, "Added starter project instructions", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            RecoveryActionId.CREATE_LOCAL_SNAPSHOT -> {
+                runBg("Creating local Git snapshot…", "Local snapshot saved") {
+                    val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+                    val commit = AutonomyRuntimeHolder.gitManager(this, projectId).recordLocalCommit(st.activeBranch, "Manual safety snapshot")
+                    AutonomyRuntimeHolder.projectStore(this, projectId).update { cur -> cur.copy(commits = cur.commits + commit) }
+                }
+            }
+            RecoveryActionId.RUN_SYNTAX_CHECK -> {
+                val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+                val res = AutonomyRuntimeHolder.localBackend().runCommand(store.filesDir, "check-syntax")
+                val msg = res.stdout + (if (res.stderr.isNotBlank()) "\n${res.stderr}" else "")
+                Ui5.sheetDialog(this, if (res.ok) "Validation Passed" else "Validation Issues", Ui5.body(this, msg, role = "mono", color = "text"))
+            }
+            RecoveryActionId.RUN_HEALTH_AUDIT -> runHealthAuditAsync()
+            RecoveryActionId.APPROVE_SPEC -> runBg("Saving approved specification…", "Specification approved") {
+                AutonomyRuntimeHolder.engineFor(this, projectId).approveSpecification()
+            }
+            RecoveryActionId.GENERATE_PLAN -> runBg("Asking Project Manager to design full task DAG…", "Build plan ready") {
+                AutonomyRuntimeHolder.engineFor(this, projectId).generateDevelopmentPlan()
+            }
+            RecoveryActionId.RUN_WORKERS -> startAutonomousRun()
+            RecoveryActionId.PLAN_NEXT_PHASE -> runBg("Asking Project Manager to plan next phase…", "Next phase planned — tap Run Autonomous Workers") {
+                AutonomyRuntimeHolder.engineFor(this, projectId).planNextPhase()
+            }
+            RecoveryActionId.EXPORT_ZIP -> exportProjectZip()
+            RecoveryActionId.STOP_EXECUTION -> {
+                AutonomyRuntimeHolder.cancelProject(projectId)
+                Toast.makeText(this, "Cancellation signal sent", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            RecoveryActionId.CREATE_PROJECT -> finish()
+        }
+    }
+
     private fun render() {
+        val stSnap = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+        lastRenderedRev = stSnap.stateRevision
+        lastRenderedRunning = AutonomyRuntimeHolder.isRunning(projectId)
+        lastRenderedLive = AutonomyRuntimeHolder.liveStatus(projectId)
         content.removeAllViews()
         chatLoader = null
         renderProjectHeader()
@@ -236,104 +361,48 @@ class ProjectWorkspaceActivity : Activity() {
     }
 
     private fun renderNextStepGuide() {
-        val st = AutonomyRuntimeHolder.projectStore(this, projectId).load()
+        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+        val st = store.load()
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
-        val hasModel = cfg.providers.any { it.enabled } && cfg.modelProfiles.any { it.enabled }
+        val vault = AutonomyRuntimeHolder.secretVault(this)
         val isRunning = AutonomyRuntimeHolder.isRunning(projectId)
-        val pendingApprovals = st.approvals.count { it.status == ApprovalStatus.PENDING }
-        val openTasks = st.tasks.count { !it.status.isTerminal() }
-        val acceptedTasks = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+        val fileCount = if (st.tasks.isNotEmpty() && st.tasks.all { it.status.isTerminal() }) {
+            AutonomyRuntimeHolder.localBackend().listFiles(store.filesDir).size
+        } else 0
+        val rec = SmartNextActionEngine.evaluate(
+            projectId = projectId,
+            state = st,
+            config = cfg,
+            isRunning = isRunning,
+            liveStatus = AutonomyRuntimeHolder.liveStatus(projectId),
+            lastRuntimeProblem = AutonomyRuntimeHolder.lastProblem(projectId),
+            fileCount = fileCount,
+            filesDir = store.filesDir,
+            hasApiKey = { pid -> vault.has(pid) },
+        )
 
         content.addView(Ui5.card(this).apply {
-            when {
-                !hasModel -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 1/5 · CONNECT AI", "warn"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Add at least 1 API provider and model profile. One model automatically powers both the Project Manager and all Workers.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Configure API & Model", primary = true) {
-                        startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
+            if (isRunning) addView(LoadingShimmerBar(this@ProjectWorkspaceActivity))
+            addView(Ui5.badge(this@ProjectWorkspaceActivity, rec.badgeText, rec.tone))
+            addView(Ui5.title(this@ProjectWorkspaceActivity, rec.title))
+            addView(Ui5.body(this@ProjectWorkspaceActivity, rec.summary, color = "text"))
+            addView(Ui5.button(this@ProjectWorkspaceActivity, rec.primaryAction.label, primary = true) {
+                executeRecoveryAction(rec.primaryAction)
+            })
+            val activeProb = rec.activeProblem
+            if (activeProb != null) {
+                addView(Ui5.button(this@ProjectWorkspaceActivity, "Explain Cause & Recovery Options") {
+                    Ui5.problemDialog(this@ProjectWorkspaceActivity, activeProb) { act -> executeRecoveryAction(act) }
+                })
+            }
+            for (sec in rec.secondaryActions.take(2)) {
+                val skipSameTab = (sec.id == RecoveryActionId.OPEN_PM_CHAT && activeTab == "chat") ||
+                    (sec.id == RecoveryActionId.OPEN_TEAM_TAB && activeTab == "team") ||
+                    (sec.id == RecoveryActionId.OPEN_FILES_TAB && activeTab == "files")
+                if (!skipSameTab) {
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, sec.label) {
+                        executeRecoveryAction(sec)
                     })
-                }
-                !isRunning && cfg.providers.filter { it.enabled }.all { it.quota.isInCooldown() } -> {
-                    val soonestReset = cfg.providers.filter { it.enabled }.minOfOrNull { it.quota.effectiveResetMs() } ?: 0L
-                    val countdown = QuotaParser.formatCountdown(soonestReset)
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "API QUOTA LIMIT REACHED · RESETS IN $countdown", "err"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "All configured API providers hit their rate limit. Add a free backup API (e.g. Groq or Gemini) so Auto-Failover continues immediately, or wait for the reset.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Add Backup API / Check Quota", primary = true) {
-                        startActivity(Intent(this@ProjectWorkspaceActivity, ProvidersSettingsActivity::class.java))
-                    })
-                }
-                isRunning -> {
-                    val liveMsg = AutonomyRuntimeHolder.liveStatus(projectId).ifEmpty { "Autonomous workers are building your project…" }
-                    addView(LoadingShimmerBar(this@ProjectWorkspaceActivity))
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · BUILDING LIVE", "active"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, liveMsg, color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Stop Execution") {
-                        AutonomyRuntimeHolder.cancelProject(projectId)
-                        Toast.makeText(this@ProjectWorkspaceActivity, "Cancellation signal sent", Toast.LENGTH_SHORT).show()
-                        render()
-                    })
-                }
-                pendingApprovals > 0 -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "ACTION REQUIRED · $pendingApprovals APPROVAL(S)", "warn"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "A worker paused for your permission before proceeding.", color = "text"))
-                    if (activeTab != "team") {
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Review Pending Approvals", primary = true) { switchToTab("team") })
-                    }
-                }
-                st.spec.summary.isBlank() -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 2/5 · DESCRIBE PROJECT", "active"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Tell the Project Manager what you want to build in PM Chat. It will ask short clarifying questions before drafting your spec.", color = "text"))
-                    if (activeTab != "chat") {
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Open PM Chat", primary = true) { switchToTab("chat") })
-                    }
-                }
-                !st.spec.approved -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 2/5 · APPROVE SPECIFICATION", "warn"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Your specification draft is ready. Inspect it or approve it so the manager can create your full build plan.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Approve Specification", primary = true) {
-                        runBg("Saving approved specification…", "Specification approved") {
-                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).approveSpecification()
-                        }
-                    })
-                }
-                st.tasks.isEmpty() -> {
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 3/5 · CREATE BUILD PLAN", "active"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "Specification approved! Next, generate a multi-step development plan for your AI team.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Generate Full Build Plan", primary = true) {
-                        runBg("Asking Project Manager to design full task DAG…", "Build plan ready") {
-                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).generateDevelopmentPlan()
-                        }
-                    })
-                }
-                openTasks > 0 -> {
-                    val errored = st.tasks.filter { it.lastError.isNotBlank() && !it.status.isTerminal() }
-                    if (errored.isNotEmpty()) {
-                        addView(Ui5.badge(this@ProjectWorkspaceActivity, "NEEDS ATTENTION · ${errored.size} TASK ERROR(S)", "err"))
-                        val summary = errored.take(2).joinToString("\n") { "${it.id}: ${it.lastError.take(140)}" }
-                        addView(Ui5.body(this@ProjectWorkspaceActivity, summary, color = "text"))
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Retry Failed & Continue Building", primary = true) {
-                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).retryFailedTasks()
-                            startAutonomousRun()
-                        })
-                    } else {
-                        addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 4/5 · READY TO BUILD ($openTasks OPEN)", "active"))
-                        addView(Ui5.body(this@ProjectWorkspaceActivity, "$openTasks task(s) are queued and ready. Tap below to run your autonomous workers.", color = "text"))
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Autonomous Workers", primary = true) { startAutonomousRun() })
-                    }
-                }
-                else -> {
-                    val fileCount = AutonomyRuntimeHolder.localBackend().listFiles(AutonomyRuntimeHolder.projectStore(this@ProjectWorkspaceActivity, projectId).filesDir).size
-                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "STEP 5/5 · PHASE COMPLETE ($acceptedTasks DONE · $fileCount FILES)", "ok"))
-                    addView(Ui5.body(this@ProjectWorkspaceActivity, "All planned tasks passed the quality gate. Continue building the next phase, inspect your code, or export a ZIP.", color = "text"))
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Plan Next Phase (Continue Building)", primary = true) {
-                        runBg("Asking Project Manager to plan next phase…", "Next phase planned — tap Run Autonomous Workers") {
-                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).planNextPhase()
-                        }
-                    })
-                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Export Project as ZIP") { exportProjectZip() })
-                    if (activeTab != "files") {
-                        addView(Ui5.button(this@ProjectWorkspaceActivity, "Browse Project Files ($fileCount)") { switchToTab("files") })
-                    }
                 }
             }
         })
@@ -468,7 +537,10 @@ class ProjectWorkspaceActivity : Activity() {
                 outcome.fold(
                     onSuccess = { render() },
                     onFailure = { e ->
-                        Ui5.sheetDialog(this, "Manager Error", Ui5.body(this, e.message ?: e.javaClass.simpleName, color = "text"))
+                        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+                        val resetMs = cfg.providers.filter { it.enabled }.minOfOrNull { it.quota.effectiveResetMs() } ?: 0L
+                        val prob = ProblemClassifier.fromThrowable(e, "Send message to Project Manager", projectId, quotaResetMs = resetMs)
+                        Ui5.problemDialog(this, prob) { act -> executeRecoveryAction(act) }
                         render()
                     },
                 )
@@ -616,12 +688,7 @@ class ProjectWorkspaceActivity : Activity() {
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Smart Workspace Tools"))
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Project Health Audit", primary = true) {
-                val report = ProjectHealthAudit.analyze(st, store.filesDir, backend)
-                Ui5.sheetDialog(
-                    this@ProjectWorkspaceActivity,
-                    "Project Health · ${report.score}% (${report.grade})",
-                    Ui5.markdownView(this@ProjectWorkspaceActivity, report.toMarkdown()),
-                )
+                runHealthAuditAsync()
             })
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Search Code Across Project") { searchCodeDialog() })
             if (st.commits.isNotEmpty()) {
@@ -779,6 +846,26 @@ class ProjectWorkspaceActivity : Activity() {
                 "\$${"%.4f".format(st.totalCostUsd())}" to "EST. USD",
             )))
         })
+        val failedTasks = st.tasks.filter { it.status == WorkerTaskStatus.FAILED || it.lastError.isNotBlank() }
+        val lastProb = AutonomyRuntimeHolder.lastProblem(projectId)
+        if (lastProb != null || failedTasks.isNotEmpty()) {
+            content.addView(Ui5.card(this).apply {
+                addView(Ui5.caps(this@ProjectWorkspaceActivity, "Smart Troubleshooting Center"))
+                if (lastProb != null) {
+                    addView(Ui5.badge(this@ProjectWorkspaceActivity, "${lastProb.severity.label} · ${lastProb.code}", lastProb.severity.badgeTone))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, lastProb.title, color = "text"))
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Explain & Fix (${lastProb.primaryAction.label})", primary = true) {
+                        Ui5.problemDialog(this@ProjectWorkspaceActivity, lastProb) { act -> executeRecoveryAction(act) }
+                    })
+                }
+                for (ft in failedTasks.take(3)) {
+                    val p = ProblemClassifier.fromTaskFailure(ft, projectId)
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "Diagnose ${ft.id}: ${p.title}") {
+                        Ui5.problemDialog(this@ProjectWorkspaceActivity, p) { act -> executeRecoveryAction(act) }
+                    })
+                }
+            })
+        }
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Events (${st.events.size})"))
             if (st.events.isEmpty()) addView(Ui5.body(this@ProjectWorkspaceActivity, "No execution events recorded yet."))
@@ -808,7 +895,10 @@ class ProjectWorkspaceActivity : Activity() {
                         render()
                     },
                     onFailure = { e ->
-                        Ui5.sheetDialog(this, "Error", Ui5.body(this, e.message ?: e.javaClass.simpleName, color = "text"))
+                        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+                        val resetMs = cfg.providers.filter { it.enabled }.minOfOrNull { it.quota.effectiveResetMs() } ?: 0L
+                        val prob = ProblemClassifier.fromThrowable(e, stageLabel, projectId, quotaResetMs = resetMs)
+                        Ui5.problemDialog(this, prob) { act -> executeRecoveryAction(act) }
                         render()
                     },
                 )

@@ -217,6 +217,7 @@ class LiveStageLoader(context: Context) : LinearLayout(context) {
         startMs = System.currentTimeMillis()
         running = true
         stageText.text = initialStage
+        contentDescription = "Loading: $initialStage"
         timerText.text = "0.0s"
         previewText.text = ""
         previewText.visibility = GONE
@@ -259,7 +260,10 @@ object Ui5Extras {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         setTextColor(Ui5.c(ctx, "text"))
         background = Ui5.shape(ctx, Ui5.c(ctx, "raised_hi"), 16, Ui5.c(ctx, "line"))
-        val h = Ui5.dp(ctx, 12); val v = Ui5.dp(ctx, 7)
+        minHeight = Ui5.dp(ctx, 48)
+        gravity = Gravity.CENTER_VERTICAL
+        contentDescription = "Quick reply: $label"
+        val h = Ui5.dp(ctx, 14); val v = Ui5.dp(ctx, 10)
         setPadding(h, v, h, v)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             rightMargin = Ui5.dp(ctx, 8)

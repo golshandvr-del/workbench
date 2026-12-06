@@ -1,6 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
 import android.content.Context
+import android.util.AttributeSet
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -15,7 +16,12 @@ import io.github.golshandvr.aiworkbench.core.Tokens5
  * (Home · Projects · Agents · History · Settings), drawn anti-aliased with the same line icons, a blue pill
  * behind the selected one and its label in the active colour.
  */
-class BottomBar5(context: Context, private val labels: List<String>) : View(context) {
+class BottomBar5 @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    private val labels: List<String> = Tokens5.RAIL.map { it.label },
+) : View(context, attrs) {
+    constructor(context: Context, labels: List<String>) : this(context, null, labels)
     var selected: Int = 0
         set(value) { field = value.coerceIn(0, Tokens5.RAIL.lastIndex); invalidate() }
     var onSelect: ((Int) -> Unit)? = null

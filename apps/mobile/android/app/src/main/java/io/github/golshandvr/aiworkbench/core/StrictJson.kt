@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * Strict RFC 8259 JSON parser (roadmap mobile 1.0.0).
  *
@@ -39,7 +41,7 @@ object StrictJson {
         if (e < 0) return t
         val mant = t.substring(0, e).removeSuffix(".0")
         val exp = t.substring(e + 1).toInt()
-        return mant + "e" + (if (exp < 0) "-" else "+") + String.format("%02d", Math.abs(exp))
+        return mant + "e" + (if (exp < 0) "-" else "+") + String.format(Locale.US, "%02d", Math.abs(exp))
     }
 
     /** Deep, mutable copy of a parsed JSON tree. */
