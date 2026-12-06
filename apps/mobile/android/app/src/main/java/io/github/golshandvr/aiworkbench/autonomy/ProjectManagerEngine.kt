@@ -387,7 +387,7 @@ class ProjectManagerEngine(
         val agentMap = cfg.agentTemplates.associateBy { it.id }
 
         var guardRounds = 0
-        while (!cancelFlag.get() && guardRounds++ < 25) {
+        while (!cancelFlag.get() && guardRounds++ < 40) {
             val st = projectStore.load()
             val batch = TaskScheduler.selectNextBatch(st.tasks, agentMap, st.autonomyPolicy, st.consecutiveFailures)
             if (batch.isEmpty()) break
@@ -649,6 +649,24 @@ class ProjectManagerEngine(
                                 }
                             } else {
                                 failed.add(currentTask.id)
+                                projectStore.update { cur ->
+                                    val nextTasks = cur.tasks.map { task ->
+                                        if (task.id == currentTask.id) {
+                                            task.copy(
+                                                status = WorkerTaskStatus.FAILED,
+                                                lastError = merge.message,
+                                                failureCategory = FailureCategory.CONFLICT.wire,
+                                                updatedAt = State.nowUtc(),
+                                            )
+                                        } else task
+                                    }
+                                    cur.copy(
+                                        tasks = nextTasks,
+                                        events = cur.events + res.events + supEvent,
+                                        usage = cur.usage + res.usageRecords,
+                                        consecutiveFailures = cur.consecutiveFailures + 1,
+                                    )
+                                }
                             }
                         } else {
                             gitManager.cleanupWorkspace(res.workspace)

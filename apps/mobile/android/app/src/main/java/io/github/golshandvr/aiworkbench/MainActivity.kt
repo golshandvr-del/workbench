@@ -67,6 +67,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingExportProjectId = savedInstanceState.getString(STATE_EXPORT_PROJECT_ID)
+            pendingExportLogProjectId = savedInstanceState.getString(STATE_EXPORT_LOG_PROJECT_ID)
+            val savedFilter = savedInstanceState.getString(STATE_EXPORT_LOG_FILTER)
+            pendingExportLogFilter = DiagnosticLogFilter.entries.firstOrNull { it.name == savedFilter } ?: DiagnosticLogFilter.ALL
+        }
         val labels = listOf(
             R.string.tab_home,
             R.string.tab_projects,
@@ -91,6 +97,13 @@ class MainActivity : Activity() {
             addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         })
         show(Ui5.tab(this))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExportProjectId?.let { outState.putString(STATE_EXPORT_PROJECT_ID, it) }
+        pendingExportLogProjectId?.let { outState.putString(STATE_EXPORT_LOG_PROJECT_ID, it) }
+        outState.putString(STATE_EXPORT_LOG_FILTER, pendingExportLogFilter.name)
     }
 
     override fun onResume() {
@@ -757,6 +770,9 @@ class MainActivity : Activity() {
         private const val REQ_EXPORT_PROJECT_ZIP = 5101
         private const val REQ_IMPORT_PROJECT = 5102
         private const val REQ_EXPORT_PROJECT_LOG = 5103
+        private const val STATE_EXPORT_PROJECT_ID = "pending_export_project_id"
+        private const val STATE_EXPORT_LOG_PROJECT_ID = "pending_export_log_project_id"
+        private const val STATE_EXPORT_LOG_FILTER = "pending_export_log_filter" 
         private fun formatBytes(bytes: Long): String = when {
             bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
             bytes >= 1_024 -> "%.0f KB".format(bytes / 1_024.0)

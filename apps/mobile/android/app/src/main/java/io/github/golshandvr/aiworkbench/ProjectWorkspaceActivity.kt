@@ -105,6 +105,8 @@ class ProjectWorkspaceActivity : Activity() {
         super.onCreate(savedInstanceState)
         projectId = intent?.getStringExtra(EXTRA_PROJECT_ID).orEmpty().ifEmpty { "default-project" }
         activeTab = savedInstanceState?.getString(STATE_TAB) ?: "chat"
+        currentBrowseDir = savedInstanceState?.getString(STATE_BROWSE_DIR).orEmpty()
+        chatDraftText = savedInstanceState?.getString(STATE_CHAT_DRAFT).orEmpty()
         title = projectId
 
         AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
@@ -190,6 +192,8 @@ class ProjectWorkspaceActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_TAB, activeTab)
+        outState.putString(STATE_BROWSE_DIR, currentBrowseDir)
+        outState.putString(STATE_CHAT_DRAFT, chatDraftText)
     }
 
     override fun onDestroy() {
@@ -237,18 +241,34 @@ class ProjectWorkspaceActivity : Activity() {
                 val isImage = mime.startsWith("image/") || displayName.lowercase().let {
                     it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp")
                 }
-                val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val rawBytes = contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_ATTACHMENT_BYTES + 1) }
                     ?: error("Could not read selected file")
+                if (rawBytes.size > MAX_ATTACHMENT_BYTES) {
+                    error("File is too large (max ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB)")
+                }
                 if (isImage) {
-                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                        ?: error("Unsupported image format")
                     val maxDim = 1280
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("Unsupported image format")
+                    var sample = 1
+                    while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                        sample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                        ?: error("Unsupported image format")
                     val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
                         val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
                         Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1), (bmp.height * ratio).toInt().coerceAtLeast(1), true)
                     } else bmp
                     val baos = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    try {
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    } finally {
+                        if (scaled !== bmp) scaled.recycle()
+                        bmp.recycle()
+                    }
                     val jpgBytes = baos.toByteArray()
                     val b64 = Base64.encodeToString(jpgBytes, Base64.NO_WRAP)
                     Triple(true, displayName, LlmImageAttachment("image/jpeg", b64, displayName) to "${jpgBytes.size / 1024} KB")
@@ -1028,11 +1048,25 @@ class ProjectWorkspaceActivity : Activity() {
         val backend = AutonomyRuntimeHolder.localBackend()
         val body = runCatching { backend.readFile(store.filesDir, rel) }.getOrElse { it.message ?: "error" }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(Ui5.button(this, "Copy Full File to Clipboard") {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText(rel, body))
-            Toast.makeText(this, "Copied $rel", Toast.LENGTH_SHORT).show()
-        })
+        box.addView(Ui5.buttonRow(this, listOf(
+            Ui5.ActionSpec("Copy Full File") {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText(rel, body))
+                Toast.makeText(this, "Copied $rel", Toast.LENGTH_SHORT).show()
+            },
+            Ui5.ActionSpec("Delete File", tone = "danger") {
+                val confirm = Ui5.body(this, "Permanently delete '$rel' from this project?", color = "text")
+                Ui5.sheetDialog(this, "Delete File", confirm, "Delete", {
+                    runCatching { backend.deleteFile(store.filesDir, rel) }.fold(
+                        onSuccess = {
+                            Toast.makeText(this, "Deleted $rel", Toast.LENGTH_SHORT).show()
+                            render()
+                        },
+                        onFailure = { e -> Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() },
+                    )
+                }, "Cancel")
+            },
+        )))
         if (rel.endsWith(".md", true)) {
             box.addView(Ui5.markdownView(this, body.take(12_000)))
         } else {
@@ -1456,7 +1490,23 @@ class ProjectWorkspaceActivity : Activity() {
         const val EXTRA_PROJECT_ID = "project_id"
         const val EXTRA_OPEN_GITHUB = "open_github"
         private const val STATE_TAB = "active_tab"
+        private const val STATE_BROWSE_DIR = "browse_dir"
+        private const val STATE_CHAT_DRAFT = "chat_draft"
         private const val REQ_EXPORT_ZIP = 4301
         private const val REQ_ATTACH_CHAT_FILE = 4302
+        private const val MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+
+        private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (total < limit) {
+                val n = read(buf, 0, minOf(buf.size, limit - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            return out.toByteArray()
+        }
     }
 }

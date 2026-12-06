@@ -339,4 +339,26 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         assertTrue(yamlRes.ok)
         assertTrue(yamlRes.supported)
     }
+
+    @Test
+    fun openAiAdapterOmitsResponseFormatWhenImagesAttached() {
+        val prov = ProviderConnection("p1", "OAI", ApiFormat.OPENAI_COMPATIBLE, "https://api.openai.com/v1")
+        val prof = ModelProfile("m1", "GPT", "p1", "gpt-4o")
+        val textOnly = LlmRequest(
+            projectId = "p1",
+            messages = listOf(LlmMessage("user", "Return JSON")),
+            jsonMode = true,
+        )
+        val textBody = OpenAiCompatibleAdapter().buildRequest(prov, prof, "k", textOnly).body!!
+        assertTrue(textBody.contains("\"response_format\""))
+
+        val withImage = LlmRequest(
+            projectId = "p1",
+            messages = listOf(LlmMessage("user", "Inspect screenshot", images = listOf(LlmImageAttachment("image/jpeg", "YWJj", "s.jpg")))),
+            jsonMode = true,
+        )
+        val imgBody = OpenAiCompatibleAdapter().buildRequest(prov, prof, "k", withImage).body!!
+        assertFalse(imgBody.contains("\"response_format\""))
+        assertTrue(imgBody.contains("data:image/jpeg;base64,YWJj"))
+    }
 }

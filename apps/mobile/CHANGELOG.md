@@ -1,5 +1,12 @@
 # AI Workbench Mobile — Changelog
 
+## 5.3.1 — Full-Repository Stability Audit: Merge State Safety, OOM-Safe Image Attachments, Multimodal JSON Guard & Activity State Persistence
+
+- **Autonomous Merge Failure Persistence (`ProjectManagerEngine.kt`)**: Fixed a state bug where a failed Git workspace merge after Supervisor healing left the task permanently stuck in `RUNNING`; it now cleanly persists `FAILED` with `FailureCategory.CONFLICT` and increments `consecutiveFailures`. Raised autonomous cycle `guardRounds` cap from `25` to `40` for large multi-phase projects.
+- **OOM-Safe Multimodal Attachments (`ProjectWorkspaceActivity.kt`)**: Capped attachment reads to `15 MB`, added two-pass `BitmapFactory` `inJustDecodeBounds` + power-of-2 `inSampleSize` decoding targeting `1280px`, and recycled intermediate bitmaps so large phone photos/files never trigger `OutOfMemoryError`.
+- **OpenAI-Compatible Vision Guard (`LlmGateway.kt`)**: Omitted `response_format: json_object` on multimodal image turns so vision endpoints (OpenRouter, Groq, Ollama) no longer reject screenshot turns with HTTP 400.
+- **State Persistence & File Explorer Delete (`MainActivity.kt`, `ProjectWorkspaceActivity.kt`)**: Persisted SAF export targets (`pendingExportProjectId`, `pendingExportLogProjectId`, `pendingExportLogFilter`), current File Explorer directory (`currentBrowseDir`), and chat draft across rotation/process recreation; added a confirmed **Delete File** button inside the file preview sheet.
+
 ## 5.3.0 — Live Execution Supervisor (PM ↔ Workers Bridge), Auto-Healing & Built-In YAML Validator
 
 - **Execution Supervisor (`ExecutionSupervisor.kt`, `ProjectManagerEngine.kt`)**: Introduced a dedicated autonomous **Execution Supervisor** sitting between the Project Manager and Workers that monitors every worker failure in real time and autonomously:

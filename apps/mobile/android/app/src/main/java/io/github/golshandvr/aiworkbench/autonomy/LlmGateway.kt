@@ -260,7 +260,7 @@ class OpenAiCompatibleAdapter : ProviderAdapter {
             }
             payload["tool_choice"] = "auto"
         }
-        if (req.jsonMode && provider.capabilities.structuredJson && profile.capabilities.structuredJson && req.tools.isEmpty()) {
+        if (req.jsonMode && provider.capabilities.structuredJson && profile.capabilities.structuredJson && req.tools.isEmpty() && req.messages.none { it.images.isNotEmpty() }) {
             payload["response_format"] = linkedMapOf("type" to "json_object")
         }
 
