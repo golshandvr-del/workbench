@@ -1,7 +1,7 @@
 # AI Workbench Mobile — Android Roadmap
 
 > Dedicated roadmap for the Android application (`apps/mobile`), maintained separately from Desktop (`apps/desktop`) versioning.
-> Current version: **4.8.0** (`versionCode=28`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
+> Current version: **4.9.0** (`versionCode=29`). UI language policy: English-only until Persian UI localization is explicitly requested by the product owner.
 
 ## Completed Milestones
 - **v4.0.0–v4.1.0:** Standalone local-first multi-agent Android platform (Provider adapters for OpenAI-compatible/Anthropic/Gemini, Android Keystore AES-256 vault, Project Manager chat with streaming, DAG Task Scheduler, isolated LocalGitManager, Quality Gate, Foreground Service, Mission Map).
@@ -23,6 +23,12 @@
   - Cross-model `MissionState` & bounded `ContextPackageBuilder`, revision-traceable `VerificationStore`, and `WorkerPerformanceAnalyzer` (`MissionContinuity.kt`).
   - Endpoint-scoped `CapabilityRegistryStore` + `CapabilityRouter` and non-blocking `P0`–`P3` `HumanAssistanceQueueStore` with image magic-byte validation (`CapabilityAndAssistance.kt`).
   - Verified via 12-scenario `LargeProjectBenchmarkTest`.
+
+- **v4.9.0 (Intelligent Model & Skill Ecosystem + Agent Collaboration Observability):**
+  - Provider editing without losing profiles, `ProviderDiscoveryAdapter` (OpenAI-compatible/OpenRouter/Gemini/Anthropic), free-model classification, `ModelCatalogStore`, and `ModelTestRunner` (`ModelLifecycleAndDiscovery.kt`).
+  - 4-dimension `ModelIntelligenceRouter` (`AUTO` / `PREFERRED` / `FIXED`), explainable routing decisions, and `BenchmarkStore` (`ModelIntelligenceRouter.kt`).
+  - Agent Skills validation, `SkillSecurityScanner` (scripts disabled by default), version pinning, conflict/gap detection, and `SkillRouter` (`SkillIntelligence.kt`).
+  - Redacted `AgentObservabilityStore`, payload purge, `CommunicationGraphBuilder`, read-only `MissionReplayBuilder`, and `CollaborationAnalyticsEngine` (`AgentObservability.kt`).
 
 ## Next Planned Android Milestones
 - **v4.8.0 (On-Device Instrumentation & Adaptive Device Scheduler):**

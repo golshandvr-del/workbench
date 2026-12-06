@@ -16,6 +16,11 @@ import io.github.golshandvr.aiworkbench.autonomy.AutonomyLevel
 import io.github.golshandvr.aiworkbench.autonomy.ModelProfile
 import io.github.golshandvr.aiworkbench.autonomy.ProviderConnection
 import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
+import io.github.golshandvr.aiworkbench.autonomy.ConfigDependencyChecker
+import io.github.golshandvr.aiworkbench.autonomy.DiscoveredModel
+import io.github.golshandvr.aiworkbench.autonomy.ModelDiscoveryService
+import io.github.golshandvr.aiworkbench.autonomy.ModelTestRunner
+import io.github.golshandvr.aiworkbench.autonomy.PricingTier
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.core.State
 import java.util.UUID
@@ -160,6 +165,8 @@ class ProvidersSettingsActivity : Activity() {
                 }
                 addView(Ui5.body(this@ProvidersSettingsActivity, detailLines, role = "mono"))
                 addView(Ui5.button(this@ProvidersSettingsActivity, "Test & Refresh Quota / Credits") { testProvider(p) })
+                addView(Ui5.button(this@ProvidersSettingsActivity, "Discover Available Models") { discoverModelsForProvider(p) })
+                addView(Ui5.button(this@ProvidersSettingsActivity, "Edit Provider Connection") { editProviderDialog(p) })
                 if (idx > 0) {
                     addView(Ui5.button(this@ProvidersSettingsActivity, "Promote Priority (Use Earlier in Failover)") {
                         promoteProvider(p.id)
@@ -205,6 +212,8 @@ class ProvidersSettingsActivity : Activity() {
                         render()
                     })
                 }
+                addView(Ui5.button(this@ProvidersSettingsActivity, "Test Model") { testSingleModel(m) })
+                addView(Ui5.button(this@ProvidersSettingsActivity, if (m.enabled) "Disable Model" else "Enable Model") { toggleModelEnabled(m.id) })
                 addView(Ui5.button(this@ProvidersSettingsActivity, getString(R.string.model_delete)) { deleteModel(m.id) })
                 addView(Ui5.divider(this@ProvidersSettingsActivity))
             }
@@ -412,5 +421,115 @@ class ProvidersSettingsActivity : Activity() {
             )
         }
         render()
+    }
+
+    private fun editProviderDialog(existing: ProviderConnection) {
+        val nameInput = Ui5.input(this, "Provider name", existing.name)
+        val urlInput = Ui5.input(this, "Base URL", existing.baseUrl)
+        val keyInput = Ui5.input(this, "New API Key (leave blank to keep existing key)").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui5.body(this@ProvidersSettingsActivity, "Editing preserves all existing Model Profiles and execution history."))
+            addView(nameInput); addView(urlInput); addView(keyInput)
+        }
+        Ui5.sheetDialog(this, "Edit ${existing.name}", box, "Save Changes", {
+            val newName = nameInput.text.toString().trim().ifEmpty { existing.name }
+            val newUrl = urlInput.text.toString().trim().ifEmpty { existing.baseUrl }
+            val newKey = keyInput.text.toString().trim()
+            if (newKey.isNotEmpty()) AutonomyRuntimeHolder.secretVault(this).put(existing.id, newKey)
+            AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                cfg.copy(providers = cfg.providers.map { p ->
+                    if (p.id == existing.id) p.copy(name = newName, baseUrl = newUrl) else p
+                })
+            }
+            Toast.makeText(this, "Updated $newName (models preserved)", Toast.LENGTH_SHORT).show()
+            render()
+        }, "Cancel")
+    }
+
+    private fun discoverModelsForProvider(provider: ProviderConnection) {
+        testLoader.start("Discovering models from ${provider.name}…")
+        executor.execute {
+            val res = ModelDiscoveryService.discover(provider, AutonomyRuntimeHolder.secretVault(this))
+            if (res.ok && res.discovered.isNotEmpty()) {
+                AutonomyRuntimeHolder.modelCatalogStore(this).mergeRefresh(provider.id, res.discovered)
+            }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                testLoader.stop()
+                if (!res.ok) {
+                    Ui5.sheetDialog(this, "Model Discovery (${provider.name})", Ui5.body(this, res.message, color = "text"), "Close")
+                } else {
+                    showDiscoveredModelsDialog(provider, res.discovered, freeOnly = false)
+                }
+            }
+        }
+    }
+
+    private fun showDiscoveredModelsDialog(provider: ProviderConnection, allModels: List<DiscoveredModel>, freeOnly: Boolean) {
+        val list = if (freeOnly) allModels.filter { it.pricingTier in setOf(PricingTier.FREE, PricingTier.FREE_TIER_LIMITED) } else allModels
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(Ui5.body(this, "Tap any discovered model to register it (models are not auto-activated).", color = "text"))
+        box.addView(Ui5.button(this, if (freeOnly) "Showing Free Only — Tap to Show All (${allModels.size})" else "Filter: Free Models Only", primary = freeOnly) {
+            showDiscoveredModelsDialog(provider, allModels, !freeOnly)
+        })
+        if (list.isEmpty()) {
+            box.addView(Ui5.body(this, "No models matched this filter."))
+        }
+        for (m in list.take(35)) {
+            val tag = "${m.pricingTier.label}${if (m.contextWindow > 0) " · ${m.contextWindow / 1000}k ctx" else ""}"
+            box.addView(Ui5.button(this, "${m.displayName}\n${m.modelId} [$tag]") {
+                AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                    if (cfg.modelProfiles.any { it.providerId == provider.id && it.modelId == m.modelId }) cfg
+                    else {
+                        val mp = ModelProfile(
+                            id = "prof-${UUID.randomUUID().toString().take(8)}",
+                            displayName = m.displayName,
+                            providerId = provider.id,
+                            modelId = m.modelId,
+                            costPer1kInputUsd = m.inputPricePerMillionUsd ?: 0.0,
+                            costPer1kOutputUsd = m.outputPricePerMillionUsd ?: 0.0,
+                        )
+                        cfg.copy(
+                            modelProfiles = cfg.modelProfiles + mp,
+                            defaultManagerProfileId = cfg.defaultManagerProfileId.ifEmpty { mp.id },
+                        )
+                    }
+                }
+                Toast.makeText(this, "Added ${m.displayName}", Toast.LENGTH_SHORT).show()
+                render()
+            })
+        }
+        Ui5.sheetDialog(this, "Discovered Models — ${provider.name} (${list.size})", box, "Close")
+    }
+
+    private fun toggleModelEnabled(profileId: String) {
+        AutonomyRuntimeHolder.configStore(this).update { cfg ->
+            cfg.copy(modelProfiles = cfg.modelProfiles.map { m -> if (m.id == profileId) m.copy(enabled = !m.enabled) else m })
+        }
+        render()
+    }
+
+    private fun testSingleModel(profile: ModelProfile) {
+        val cfg = AutonomyRuntimeHolder.configStore(this).load()
+        val prov = cfg.providers.firstOrNull { it.id == profile.providerId } ?: return
+        testLoader.start("Testing ${profile.displayName} (${profile.modelId})…")
+        executor.execute {
+            val report = ModelTestRunner.runBasicTextTest(
+                provider = prov,
+                profile = profile,
+                gateway = AutonomyRuntimeHolder.gateway(this),
+                testStore = AutonomyRuntimeHolder.modelTestStore(this),
+                capabilityStore = AutonomyRuntimeHolder.capabilityStore(this),
+            )
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                testLoader.stop()
+                val msg = "Status: ${report.status.wire.uppercase()}\nError Class: ${report.errorClass.wire}\nLatency: ${report.durationMs}ms\nTokens: ${report.inputTokens} in / ${report.outputTokens} out\nEvidence: ${report.evidence}"
+                Ui5.sheetDialog(this, "Model Test — ${profile.displayName}", Ui5.body(this, msg, role = "mono", color = "text"), "OK")
+            }
+        }
     }
 }

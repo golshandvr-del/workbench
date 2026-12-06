@@ -1,5 +1,21 @@
 # AI Workbench Mobile — Changelog
 
+## [4.9.0] - 2026-12-06
+
+### Intelligent Model & Skill Ecosystem + Agent Collaboration Observability
+- **Provider Editing, Automatic Model Discovery & Structured Testing (`ModelLifecycleAndDiscovery.kt`, `ProvidersSettingsActivity.kt`):**
+  - Edit existing Provider Connections (name, Base URL, API key) without deleting them or losing Model Profiles/history; dependency-aware deletion checks (`ConfigDependencyChecker`).
+  - `ProviderDiscoveryAdapter` for OpenAI-compatible (incl. OpenRouter pricing), Gemini, and Anthropic with Free/Paid/Free-Tier-Limited classification, Free Models filter, and stale-preserving `ModelCatalogStore`.
+  - Low-token `ModelTestRunner` distinguishing HTTP 401 auth errors from 404 model-not-found, persisting reports in `model_tests.json`.
+- **Model Intelligence Router & Benchmarks (`ModelIntelligenceRouter.kt`):**
+  - 4-dimension confidence-aware evaluation (Capabilities, Task-specific Performance, Operational Reliability, Cost/Quota), hard-constraint filtering before ranking, `AUTO` / `PREFERRED` / `FIXED` policies (never silently substituting `FIXED` models), explainable `ModelRoutingDecision`, and separate `BenchmarkStore`.
+- **Skill Intelligence & Security (`SkillIntelligence.kt`):**
+  - Agent Skills format (`SKILL.md` YAML frontmatter), `SkillSecurityScanner` blocking prompt-injection/credential-exfiltration/destructive shell patterns with scripts disabled by default on Android, version pinning & rollback (`SkillRegistryStore`), conflict & gap detection (`SkillRouter`).
+- **Agent Collaboration Observability (`AgentObservability.kt`, `ProjectWorkspaceActivity.kt`):**
+  - Structured, secret-redacted `AgentMessage` persistence (`agent_comms.json`, bounded to 500 messages) with optional payload purge keeping metadata.
+  - Real-edge-only `CommunicationGraphBuilder`, read-only non-deterministic `MissionReplayBuilder`, and sample-size-aware `CollaborationAnalyticsEngine` integrated into the Workspace Events tab.
+- **Tests:** Added `EcosystemAndObservabilityTest.kt` (156 total unit tests passing across Gradle `testDebugUnitTest` and `tools/test_mobile_jvm.py`).
+
 ## [4.8.0] - 2026-12-05
 
 ### Project Intelligence, Architecture Governance & Autonomous Engineering Foundation

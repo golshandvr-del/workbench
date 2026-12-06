@@ -13,6 +13,11 @@ import io.github.golshandvr.aiworkbench.autonomy.HumanAssistanceQueueStore
 import io.github.golshandvr.aiworkbench.autonomy.MissionStore
 import io.github.golshandvr.aiworkbench.autonomy.ProjectIntelligenceStore
 import io.github.golshandvr.aiworkbench.autonomy.UserFacingProblem
+import io.github.golshandvr.aiworkbench.autonomy.AgentObservabilityStore
+import io.github.golshandvr.aiworkbench.autonomy.BenchmarkStore
+import io.github.golshandvr.aiworkbench.autonomy.ModelCatalogStore
+import io.github.golshandvr.aiworkbench.autonomy.ModelTestStore
+import io.github.golshandvr.aiworkbench.autonomy.SkillRegistryStore
 import io.github.golshandvr.aiworkbench.autonomy.VerificationStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -59,6 +64,29 @@ object AutonomyRuntimeHolder {
 
     fun assistanceStore(context: Context, projectId: String): HumanAssistanceQueueStore =
         HumanAssistanceQueueStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "assistance_queue.json"))
+
+    fun modelCatalogStore(context: Context): ModelCatalogStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return ModelCatalogStore(File(dir, "model_catalog.json"))
+    }
+
+    fun modelTestStore(context: Context): ModelTestStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return ModelTestStore(File(dir, "model_tests.json"))
+    }
+
+    fun benchmarkStore(context: Context): BenchmarkStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return BenchmarkStore(File(dir, "benchmarks.json"))
+    }
+
+    fun skillRegistryStore(context: Context): SkillRegistryStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return SkillRegistryStore(File(dir, "skill_registry.json"))
+    }
+
+    fun observabilityStore(context: Context, projectId: String): AgentObservabilityStore =
+        AgentObservabilityStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "agent_comms.json"))
 
     fun gitManager(context: Context, projectId: String): LocalGitManager =
         LocalGitManager(File(projectsRoot(context), projectId).apply { mkdirs() }, backend)

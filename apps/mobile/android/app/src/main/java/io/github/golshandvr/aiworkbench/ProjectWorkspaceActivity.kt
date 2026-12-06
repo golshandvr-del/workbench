@@ -26,6 +26,9 @@ import io.github.golshandvr.aiworkbench.autonomy.RecoveryActionId
 import io.github.golshandvr.aiworkbench.autonomy.SmartNextActionEngine
 import io.github.golshandvr.aiworkbench.autonomy.ArchitectureHealthAnalyzer
 import io.github.golshandvr.aiworkbench.autonomy.ProjectCodeIndexer
+import io.github.golshandvr.aiworkbench.autonomy.CollaborationAnalyticsEngine
+import io.github.golshandvr.aiworkbench.autonomy.CommunicationGraphBuilder
+import io.github.golshandvr.aiworkbench.autonomy.MissionReplayBuilder
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
 import io.github.golshandvr.aiworkbench.core.Json
 import java.io.File
@@ -873,6 +876,25 @@ class ProjectWorkspaceActivity : Activity() {
                 }
             })
         }
+        val obsStore = AutonomyRuntimeHolder.observabilityStore(this, projectId)
+        val commMsgs = obsStore.loadAll()
+        content.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Agent Collaboration Observability (${commMsgs.size} Messages)"))
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Agent Communication Graph") {
+                val g = CommunicationGraphBuilder.build(commMsgs)
+                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Communication Graph", Ui5.markdownView(this@ProjectWorkspaceActivity, g.renderMarkdown()), "Close")
+            })
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Mission Replay (Read-Only Timeline)") {
+                val mId = AutonomyRuntimeHolder.missionStore(this@ProjectWorkspaceActivity, projectId).loadAll().lastOrNull()?.missionId ?: projectId
+                val verifs = AutonomyRuntimeHolder.verificationStore(this@ProjectWorkspaceActivity, projectId).loadAll()
+                val replay = MissionReplayBuilder.build(mId, commMsgs, st.events, verifs)
+                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Mission Replay", Ui5.markdownView(this@ProjectWorkspaceActivity, replay.renderMarkdown()), "Close")
+            })
+            addView(Ui5.button(this@ProjectWorkspaceActivity, "Collaboration Analytics") {
+                val analytics = CollaborationAnalyticsEngine.analyze(commMsgs, st)
+                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Collaboration Analytics", Ui5.markdownView(this@ProjectWorkspaceActivity, analytics.renderMarkdown()), "Close")
+            })
+        })
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Events (${st.events.size})"))
             if (st.events.isEmpty()) addView(Ui5.body(this@ProjectWorkspaceActivity, "No execution events recorded yet."))
