@@ -721,6 +721,22 @@ class ProjectWorkspaceActivity : Activity() {
             })
         }
 
+        val supEvents = st.events.filter { it.type == "supervisor" }
+        content.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Supervisor (PM ↔ Workers Bridge)"))
+            addView(Ui5.badge(
+                this@ProjectWorkspaceActivity,
+                if (supEvents.isNotEmpty()) "ACTIVE · ${supEvents.size} AUTO-INTERVENTION(S)" else "MONITORING LIVE · AUTO-HEAL ON",
+                if (supEvents.isNotEmpty()) "active" else "ok",
+            ))
+            addView(Ui5.body(
+                this@ProjectWorkspaceActivity,
+                if (supEvents.isEmpty()) "Monitors workers in real time, self-heals broken commands & impossible tasks, reassigns blocked agents, and escalates to you only as a last resort."
+                else "Latest decision: " + supEvents.last().message,
+                color = "text_dim",
+            ))
+        })
+
         if (st.tasks.isNotEmpty()) {
             content.addView(Ui5.card(this).apply {
                 addView(Ui5.caps(this@ProjectWorkspaceActivity, "Live Mission Map"))

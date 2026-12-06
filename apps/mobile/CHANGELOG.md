@@ -1,5 +1,16 @@
 # AI Workbench Mobile — Changelog
 
+## 5.3.0 — Live Execution Supervisor (PM ↔ Workers Bridge), Auto-Healing & Built-In YAML Validator
+
+- **Execution Supervisor (`ExecutionSupervisor.kt`, `ProjectManagerEngine.kt`)**: Introduced a dedicated autonomous **Execution Supervisor** sitting between the Project Manager and Workers that monitors every worker failure in real time and autonomously:
+  - Self-heals environment-impossible task contracts (e.g., strips impossible local `.apk`/`.aab` deliverables on Android, accepts valid source/CI workflow updates, and coordinates with the Project Manager for remote GitHub Actions builds).
+  - Automatically reassigns tasks to an enabled Developer worker when a read-only agent hits `PERMISSION_DENIED`.
+  - Normalizes unsupported shell commands (`./gradlew`, `which`, `git`, `act`) to built-in validators (`check-syntax` / `validate-yaml`) and expands overly narrow path scopes.
+  - Escalates to the human via `HumanAssistanceQueueStore` ONLY after automated recovery is genuinely exhausted.
+- **Built-In `validate-yaml` Validator (`ExecutionBackend.kt`)**: Added native on-device YAML syntax validation so workers validating `.github/workflows/*.yml` succeed cleanly.
+- **Planner Environment Hardening (`ProjectManagerEngine.kt`)**: Updated `generateDevelopmentPlan` and `planNextPhase` prompts so the Project Manager never creates impossible local Gradle/APK tasks.
+- **Live Supervisor Card (`ProjectWorkspaceActivity.kt`)**: Added an **Execution Supervisor** status card in the **AI Team** tab showing active auto-healing status and latest autonomous decisions, plus full `Project Manager ↔ Execution Supervisor ↔ Workers` links in the Agent Communication Graph.
+
 ## 5.2.0 — Hierarchical File Explorer, Multimodal Chat Attachments, Live PM Telemetry & Direct GitHub Links
 
 - **Interactive Folder & File Explorer (`ProjectWorkspaceActivity.kt`)**: Replaced the flat 40-file list in the `Files` tab with a hierarchical folder/file explorer featuring a fixed top toolbar (breadcrumb, **← Up**, **+ New File**, **+ Folder**, **Validate Syntax**), sorted subfolders with file counts, and file rows with icons and sizes.

@@ -45,6 +45,7 @@ class ProjectManagerEngine(
     private val observabilityStore: AgentObservabilityStore? = null,
     private val githubBindingStore: GitHubBindingStore? = null,
     private val remoteExecutionStore: RemoteExecutionStore? = null,
+    private val assistanceStore: HumanAssistanceQueueStore? = null,
 ) {
     private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
 
@@ -278,6 +279,7 @@ class ProjectManagerEngine(
 
         val planPrompt = buildString {
             appendLine("Create a complete, end-to-end, dependency-aware development plan (3 to 6 concrete tasks) covering project structure, core logic, UI/entry point, and validation/docs — do NOT stop at a single setup task.")
+            appendLine("CRITICAL ANDROID ENVIRONMENT RULE: Workers run on an Android phone with ONLY built-in validators (check-syntax, validate-json, validate-xml, validate-yaml, check-files). NEVER create tasks requiring local ./gradlew, gradle, act, docker, or compiled .apk/.aab files in required_files. For APK builds, create a task to write/verify .github/workflows/build.yml instead.")
             appendLine()
             appendLine(st.spec.toMarkdown())
             appendLine("Available workers:")
@@ -559,70 +561,142 @@ class ProjectManagerEngine(
                     }
 
                     else -> {
-                        gitManager.cleanupWorkspace(res.workspace)
-                        val isTransientProvider = res.failureCategory == FailureCategory.PROVIDER_ERROR
-                        val nextFailures = if (isTransientProvider) latestState.consecutiveFailures else latestState.consecutiveFailures + 1
-                        val canRetry = TaskScheduler.canRetry(currentTask, latestState.autonomyPolicy, nextFailures)
-                        if (!canRetry) failed.add(currentTask.id)
-                        val steeringHint = when {
-                            res.error.contains("Watchdog", ignoreCase = true) ->
-                                "Previous attempt looped on tool calls (${res.error}). Do NOT repeat read_file or list_files; write the required files directly and call complete_task."
-                            isTransientProvider ->
-                                "Previous attempt hit a transient API/rate-limit error (${res.error.take(160)}). Continue cleanly from the task brief."
-                            else ->
-                                "Previous attempt failed [${res.failureCategory.wire}]: ${res.error}. Fix the root cause and re-validate."
-                        }
+                        val intervention = ExecutionSupervisor.diagnoseAndIntervene(
+                            task = currentTask,
+                            res = res,
+                            state = latestState,
+                            agents = agentMap,
+                            workspaceDir = res.workspace.rootDir,
+                        )
+                        val workerName = agentMap[currentTask.ownerAgentId]?.name ?: currentTask.ownerAgentId
+                        val supEvent = ExecutionEvent(
+                            id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                            projectId = latestState.projectId,
+                            taskId = currentTask.id,
+                            agentId = "execution-supervisor",
+                            type = "supervisor",
+                            message = "[Supervisor · ${intervention.action.label}] ${intervention.resolution}",
+                        )
+                        onEvent?.invoke(supEvent)
+
+                        // Record Supervisor -> Worker & Supervisor -> PM observability links
                         runCatching {
                             observabilityStore?.record(AgentMessage(
                                 missionId = latestState.projectId,
                                 taskId = currentTask.id,
-                                senderAgentId = "Quality Gate",
-                                receiverAgentId = agentMap[currentTask.ownerAgentId]?.name ?: currentTask.ownerAgentId,
-                                senderRole = "reviewer",
-                                messageType = if (canRetry) AgentMessageType.REJECTION else AgentMessageType.ESCALATION,
-                                payload = if (canRetry) "Auto-retrying ${currentTask.id} (attempt ${currentTask.attemptCount + 1}): ${res.error.take(120)}"
-                                else "Failed ${currentTask.id} after ${currentTask.attemptCount} attempt(s): ${res.error.take(120)}",
+                                senderAgentId = ExecutionSupervisor.AGENT_NAME,
+                                receiverAgentId = workerName,
+                                senderRole = "supervisor",
+                                messageType = when (intervention.action) {
+                                    SupervisorAction.ACCEPT_AFTER_HEAL -> AgentMessageType.APPROVAL
+                                    SupervisorAction.ESCALATE_TO_HUMAN -> AgentMessageType.ESCALATION
+                                    else -> AgentMessageType.HANDOFF
+                                },
+                                payload = "${intervention.diagnosis} -> ${intervention.resolution}",
                             ))
-                        }
-                        val retryEvent = if (canRetry) ExecutionEvent(
-                            id = "EVT-${UUID.randomUUID().toString().take(8)}",
-                            projectId = latestState.projectId,
-                            taskId = currentTask.id,
-                            agentId = "project-manager",
-                            type = "progress",
-                            message = "Auto-retrying ${currentTask.id} (attempt ${currentTask.attemptCount + 1}) after ${res.failureCategory.wire}",
-                        ) else null
-                        projectStore.update { cur ->
-                            val nextTasks = cur.tasks.map { t ->
-                                if (t.id == currentTask.id) {
-                                    t.copy(
-                                        status = if (canRetry) WorkerTaskStatus.QUEUED else WorkerTaskStatus.FAILED,
-                                        lastError = res.error,
-                                        failureCategory = res.failureCategory.wire,
-                                        validationSummary = res.qualityReport?.summary ?: res.error,
-                                        extraInstructions = if (canRetry) steeringHint else t.extraInstructions,
-                                        updatedAt = State.nowUtc(),
-                                    )
-                                } else t
+                            if (intervention.pmNotification.isNotBlank()) {
+                                observabilityStore?.record(AgentMessage(
+                                    missionId = latestState.projectId,
+                                    taskId = currentTask.id,
+                                    senderAgentId = ExecutionSupervisor.AGENT_NAME,
+                                    receiverAgentId = "Project Manager",
+                                    senderRole = "supervisor",
+                                    messageType = AgentMessageType.TASK_UPDATE,
+                                    payload = intervention.pmNotification,
+                                ))
                             }
-                            val nextEvents = cur.events + res.events + listOfNotNull(retryEvent)
-                            cur.copy(tasks = nextTasks, events = nextEvents, usage = cur.usage + res.usageRecords, consecutiveFailures = nextFailures)
                         }
-                        if (canRetry && isTransientProvider && !cancelFlag.get()) {
-                            val waitMs = (currentTask.attemptCount * 3000L).coerceIn(2000L, 10000L)
-                            onEvent?.invoke(ExecutionEvent(
-                                id = "EVT-${UUID.randomUUID().toString().take(8)}",
-                                projectId = latestState.projectId,
-                                taskId = currentTask.id,
-                                agentId = "project-manager",
-                                type = "progress",
-                                message = "Rate limit / transient error on ${currentTask.id} — auto-retrying in ${waitMs / 1000}s…",
-                            ))
-                            var slept = 0L
-                            while (slept < waitMs && !cancelFlag.get()) {
-                                val step = minOf(250L, waitMs - slept)
-                                runCatching { Thread.sleep(step) }
-                                slept += step
+
+                        if (intervention.shouldAcceptWorkspace) {
+                            val merge = gitManager.mergeWorkspace(
+                                ws = res.workspace,
+                                commitMessage = "${currentTask.id}: ${currentTask.title} (supervisor-healed)",
+                                branch = latestState.activeBranch,
+                            )
+                            gitManager.cleanupWorkspace(res.workspace)
+                            if (merge.ok) {
+                                completed.add(currentTask.id)
+                                allMergedFiles.addAll(merge.mergedFiles)
+                                projectStore.update { cur ->
+                                    val nextTasks = cur.tasks.map { task ->
+                                        if (task.id == currentTask.id) {
+                                            intervention.updatedTask.copy(
+                                                status = WorkerTaskStatus.ACCEPTED,
+                                                changedFiles = merge.mergedFiles,
+                                                workerNotes = res.workerNotes,
+                                                finishedAt = State.nowUtc(),
+                                                updatedAt = State.nowUtc(),
+                                            )
+                                        } else task
+                                    }
+                                    val nextCommits = merge.commit?.let { cur.commits + it } ?: cur.commits
+                                    val nextChats = if (intervention.pmNotification.isNotBlank()) {
+                                        cur.conversations + ChatMessage(
+                                            id = "MSG-${UUID.randomUUID().toString().take(8)}",
+                                            role = "manager",
+                                            content = intervention.pmNotification,
+                                            timestamp = State.nowUtc(),
+                                        )
+                                    } else cur.conversations
+                                    cur.copy(
+                                        tasks = nextTasks,
+                                        commits = nextCommits,
+                                        conversations = nextChats,
+                                        events = cur.events + res.events + supEvent,
+                                        usage = cur.usage + res.usageRecords,
+                                        consecutiveFailures = 0,
+                                    )
+                                }
+                            } else {
+                                failed.add(currentTask.id)
+                            }
+                        } else {
+                            gitManager.cleanupWorkspace(res.workspace)
+                            val isEscalated = intervention.action == SupervisorAction.ESCALATE_TO_HUMAN
+                            val isTransient = intervention.action == SupervisorAction.BACKOFF_AND_RETRY
+                            val nextFailures = if (isTransient) latestState.consecutiveFailures else if (isEscalated) latestState.consecutiveFailures + 1 else latestState.consecutiveFailures
+                            if (isEscalated) {
+                                failed.add(currentTask.id)
+                                runCatching {
+                                    assistanceStore?.enqueue(
+                                        HumanAssistanceRequest(
+                                            projectId = latestState.projectId,
+                                            missionId = currentTask.id,
+                                            category = AssistanceCategory.OTHER,
+                                            title = "Supervisor Escalation: ${currentTask.id} (${currentTask.title})",
+                                            description = intervention.humanEscalationReason.ifBlank { intervention.diagnosis },
+                                            preparedInstructions = "Review the blocker in Diagnostic Log, adjust API/task instructions if needed, then resume.",
+                                        ),
+                                    )
+                                }
+                            }
+                            projectStore.update { cur ->
+                                val nextTasks = cur.tasks.map { task ->
+                                    if (task.id == currentTask.id) intervention.updatedTask else task
+                                }
+                                val nextChats = if (intervention.pmNotification.isNotBlank()) {
+                                    cur.conversations + ChatMessage(
+                                        id = "MSG-${UUID.randomUUID().toString().take(8)}",
+                                        role = "manager",
+                                        content = intervention.pmNotification,
+                                        timestamp = State.nowUtc(),
+                                    )
+                                } else cur.conversations
+                                cur.copy(
+                                    tasks = nextTasks,
+                                    conversations = nextChats,
+                                    events = cur.events + res.events + supEvent,
+                                    usage = cur.usage + res.usageRecords,
+                                    consecutiveFailures = nextFailures,
+                                )
+                            }
+                            if (intervention.backoffMs > 0L && !cancelFlag.get()) {
+                                var slept = 0L
+                                while (slept < intervention.backoffMs && !cancelFlag.get()) {
+                                    val step = minOf(250L, intervention.backoffMs - slept)
+                                    runCatching { Thread.sleep(step) }
+                                    slept += step
+                                }
                             }
                         }
                     }
@@ -679,6 +753,7 @@ class ProjectManagerEngine(
 
         val prompt = buildString {
             appendLine("Plan the NEXT phase of concrete tasks to finish remaining features of this approved project.")
+            appendLine("CRITICAL ANDROID ENVIRONMENT RULE: Workers run on an Android phone with ONLY built-in validators (check-syntax, validate-json, validate-xml, validate-yaml, check-files). NEVER create tasks requiring local ./gradlew, gradle, act, docker, or compiled .apk/.aab files in required_files. For APK builds, create a task to write/verify .github/workflows/build.yml instead.")
             appendLine("Start task IDs at T$nextNum. Do NOT repeat already completed tasks.")
             if (focusNote.isNotBlank()) appendLine("User focus request: $focusNote")
             appendLine()

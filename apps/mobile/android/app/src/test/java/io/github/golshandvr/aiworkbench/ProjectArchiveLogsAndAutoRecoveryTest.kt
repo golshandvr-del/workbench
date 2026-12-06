@@ -11,6 +11,13 @@ import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
 import io.github.golshandvr.aiworkbench.autonomy.WorkerTaskStatus
+import io.github.golshandvr.aiworkbench.autonomy.WorkerWorkspace
+import io.github.golshandvr.aiworkbench.autonomy.WorkerExecutionResult
+import io.github.golshandvr.aiworkbench.autonomy.SupervisorAction
+import io.github.golshandvr.aiworkbench.autonomy.ProjectAutonomousState
+import io.github.golshandvr.aiworkbench.autonomy.FailureCategory
+import io.github.golshandvr.aiworkbench.autonomy.ExecutionSupervisor
+import io.github.golshandvr.aiworkbench.autonomy.AgentTemplate
 import io.github.golshandvr.aiworkbench.autonomy.ApiFormat
 import io.github.golshandvr.aiworkbench.autonomy.GeminiAdapter
 import io.github.golshandvr.aiworkbench.autonomy.HttpResponseData
@@ -280,5 +287,56 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         assertTrue(snap.contains("17/18 ACCEPTED"))
         assertTrue(snap.contains("https://github.com/golshandvr-del/demo"))
         assertTrue(snap.contains("NONE (Android phone cannot run local Gradle builds"))
+    }
+
+    @Test
+    fun executionSupervisorHealsImpossibleLocalApkAndReassignsDeniedReviewer() {
+        val wsDir = tmp.newFolder("sup_ws")
+        File(wsDir, ".github/workflows/build.yml").apply { parentFile?.mkdirs(); writeText("name: Build\non: push\n") }
+        val ws = WorkerWorkspace("T19", "ATT-1", "aiwb/t19", wsDir, emptyMap())
+        val dev = AgentTemplate("tpl-dev", "Developer", "developer", systemInstructions = "dev", allowedTools = listOf("read_file", "write_file", "apply_patch", "run_validation", "complete_task"))
+        val rev = AgentTemplate("tpl-rev", "Code Reviewer", "reviewer", systemInstructions = "rev", allowedTools = listOf("read_file", "list_files", "complete_task"))
+        val agents = mapOf(dev.id to dev, rev.id to rev)
+        val state = ProjectAutonomousState(projectId = "p1")
+
+        // Case 1: Worker updated build.yml but failed ONLY because impossible app-debug.apk was in requiredFiles -> ACCEPT_AFTER_HEAL
+        val apkTask = AutonomousTask(
+            id = "T19",
+            title = "Copy debug APK",
+            description = "Build APK",
+            ownerAgentId = dev.id,
+            requiredFiles = listOf("app/build/outputs/apk/debug/app-debug.apk"),
+            attemptCount = 1,
+        )
+        val apkRes = WorkerExecutionResult(
+            taskId = "T19", attemptId = "ATT-1", expectedRevision = 1, status = WorkerTaskStatus.FAILED,
+            workspace = ws, changedFiles = listOf(".github/workflows/build.yml"), diffs = emptyMap(),
+            validationResult = null, qualityReport = null,
+            error = "Quality gate failed [missing_deliverable]: Missing or empty required file: 'app/build/outputs/apk/debug/app-debug.apk'",
+            failureCategory = FailureCategory.MISSING_DELIVERABLE,
+        )
+        val heal = ExecutionSupervisor.diagnoseAndIntervene(apkTask, apkRes, state, agents, wsDir)
+        assertEquals(SupervisorAction.ACCEPT_AFTER_HEAL, heal.action)
+        assertTrue(heal.shouldAcceptWorkspace)
+        assertTrue(heal.updatedTask.requiredFiles.isEmpty())
+
+        // Case 2: Read-only Code Reviewer hit PERMISSION_DENIED -> REASSIGN_AND_RETRY to Developer
+        val revTask = AutonomousTask(id = "T13", title = "Fix build", description = "Fix", ownerAgentId = rev.id, attemptCount = 1)
+        val revRes = WorkerExecutionResult(
+            taskId = "T13", attemptId = "ATT-2", expectedRevision = 1, status = WorkerTaskStatus.FAILED,
+            workspace = ws, changedFiles = emptyList(), diffs = emptyMap(), validationResult = null, qualityReport = null,
+            error = "Tool 'write_file' is not permitted for agent 'Code Reviewer'",
+            failureCategory = FailureCategory.PERMISSION_DENIED,
+        )
+        val reassign = ExecutionSupervisor.diagnoseAndIntervene(revTask, revRes, state, agents, wsDir)
+        assertEquals(SupervisorAction.REASSIGN_AND_RETRY, reassign.action)
+        assertEquals(dev.id, reassign.updatedTask.ownerAgentId)
+        assertEquals(WorkerTaskStatus.QUEUED, reassign.updatedTask.status)
+
+        // Case 3: Built-in validate-yaml succeeds on valid workflow YAML
+        val backend = AndroidLocalExecutionBackend()
+        val yamlRes = backend.runCommand(wsDir, "validate-yaml .github/workflows/build.yml")
+        assertTrue(yamlRes.ok)
+        assertTrue(yamlRes.supported)
     }
 }

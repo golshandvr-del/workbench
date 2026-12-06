@@ -132,6 +132,7 @@ object AutonomyRuntimeHolder {
             observabilityStore = observabilityStore(context, projectId),
             githubBindingStore = githubBindingStore(context, projectId),
             remoteExecutionStore = remoteExecutionStore(context, projectId),
+            assistanceStore = assistanceStore(context, projectId),
         )
     }
 

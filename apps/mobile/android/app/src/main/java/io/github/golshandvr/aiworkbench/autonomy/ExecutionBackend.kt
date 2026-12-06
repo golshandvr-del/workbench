@@ -84,7 +84,7 @@ class AndroidLocalExecutionBackend(
         supportsLocalFiles = true,
         supportsBuiltInValidators = true,
         supportsShellAllowlist = true,
-        supportedValidators = listOf("check-syntax", "validate-json", "validate-xml", "check-files", "tree", "wc", "grep"),
+        supportedValidators = listOf("check-syntax", "validate-json", "validate-xml", "validate-yaml", "check-files", "tree", "wc", "grep"),
         notes = "Local Android UID sandbox. Built-in validators run in-process; allowlisted local binaries run via ProcessBuilder with timeouts. Not a kernel container.",
     )
 
@@ -244,6 +244,7 @@ class AndroidLocalExecutionBackend(
             "check-syntax" -> runBuiltInSyntaxCheck(workspaceRoot, args, trimmed, t0)
             "validate-json" -> runBuiltInJsonCheck(workspaceRoot, args, trimmed, t0)
             "validate-xml" -> runBuiltInXmlCheck(workspaceRoot, args, trimmed, t0)
+            "validate-yaml" -> runBuiltInYamlCheck(workspaceRoot, args, trimmed, t0)
             "check-files" -> runBuiltInFileCheck(workspaceRoot, args, trimmed, t0)
             "tree" -> CommandResult(trimmed, 0, inspectStructure(workspaceRoot), "", true, durationMs = System.currentTimeMillis() - t0)
             "wc" -> runBuiltInWc(workspaceRoot, args, trimmed, t0)
@@ -255,6 +256,29 @@ class AndroidLocalExecutionBackend(
             }
             else -> runLocalProcess(workspaceRoot, parts, trimmed, timeoutSeconds, cancelFlag, t0)
         }
+    }
+
+    private fun runBuiltInYamlCheck(root: File, args: List<String>, cmd: String, t0: Long): CommandResult {
+        val targets = if (args.isNotEmpty()) args else listFiles(root).filter { it.endsWith(".yml") || it.endsWith(".yaml") }
+        if (targets.isEmpty()) return CommandResult(cmd, 0, "No YAML files found to validate", "", true, durationMs = System.currentTimeMillis() - t0)
+        val errors = ArrayList<String>()
+        var checked = 0
+        for (rel in targets) {
+            val file = try { resolveSafe(root, rel) } catch (e: Exception) { errors.add("$rel: ${e.message}"); continue }
+            if (!file.isFile) { errors.add("$rel: file does not exist"); continue }
+            val lines = file.readLines(Charsets.UTF_8)
+            if (lines.all { it.isBlank() }) { errors.add("$rel: empty YAML file"); continue }
+            checked++
+            lines.forEachIndexed { idx, line ->
+                val trimmedLine = line.trim()
+                if (trimmedLine.isEmpty() || trimmedLine.startsWith("#")) return@forEachIndexed
+                val leading = line.takeWhile { it == ' ' || it == '\t' }
+                if (leading.contains('\t')) errors.add("$rel:${idx + 1}: tab indentation is invalid in YAML")
+            }
+        }
+        val elapsed = System.currentTimeMillis() - t0
+        return if (errors.isEmpty()) CommandResult(cmd, 0, "Validated $checked YAML file(s) with 0 errors", "", true, durationMs = elapsed)
+        else CommandResult(cmd, 1, "", errors.joinToString("\n"), true, durationMs = elapsed)
     }
 
     private fun runBuiltInSyntaxCheck(root: File, args: List<String>, cmd: String, t0: Long): CommandResult {
