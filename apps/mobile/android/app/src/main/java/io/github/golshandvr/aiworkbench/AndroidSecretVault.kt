@@ -61,7 +61,7 @@ class AndroidSecretVault(context: Context) : SecretStore {
         }
     }
 
-    override fun has(secretId: String): Boolean = prefs.contains(PREF_PREFIX + secretId.trim())
+    override fun has(secretId: String): Boolean = !get(secretId).isNullOrBlank()
 
     override fun remove(secretId: String) {
         prefs.edit().remove(PREF_PREFIX + secretId.trim()).apply()

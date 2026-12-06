@@ -194,7 +194,7 @@ interface ProviderAdapter {
 
 class OpenAiCompatibleAdapter : ProviderAdapter {
     private fun endpoint(baseUrl: String, suffix: String): String {
-        val b = baseUrl.trim().trimEnd('/')
+        val b = ProviderUrlNormalizer.normalizeBaseUrl(baseUrl)
         return if (b.endsWith(suffix)) b else "$b$suffix"
     }
 
@@ -250,6 +250,8 @@ class OpenAiCompatibleAdapter : ProviderAdapter {
             url = endpoint(provider.baseUrl, "/chat/completions"),
             headers = headers,
             body = StrictJson.stringify(payload),
+            connectTimeoutMs = req.connectTimeoutMs,
+            readTimeoutMs = req.readTimeoutMs,
             stream = payload["stream"] == true,
         )
     }
@@ -338,8 +340,8 @@ class OpenAiCompatibleAdapter : ProviderAdapter {
 
 class AnthropicAdapter : ProviderAdapter {
     private fun endpoint(baseUrl: String): String {
-        val b = baseUrl.trim().trimEnd('/')
-        return if (b.endsWith("/messages")) b else "$b/messages"
+        val b = ProviderUrlNormalizer.normalizeBaseUrl(baseUrl)
+        return "$b/messages"
     }
 
     override fun buildRequest(provider: ProviderConnection, profile: ModelProfile, apiKey: String, req: LlmRequest): HttpRequestSpec {
@@ -350,18 +352,24 @@ class AnthropicAdapter : ProviderAdapter {
         headers.putAll(provider.customHeaders)
 
         val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
-        val nonSystem = req.messages.filter { it.role != "system" }.map { m ->
+        // Merge consecutive user/tool_result turns so Anthropic never rejects multi-tool turns with HTTP 400
+        val nonSystem = ArrayList<Obj>()
+        for (m in req.messages.filter { it.role != "system" }) {
             when {
-                m.role == "tool" && m.toolCallId != null -> linkedMapOf<String, Any?>(
-                    "role" to "user",
-                    "content" to listOf(
-                        linkedMapOf<String, Any?>(
-                            "type" to "tool_result",
-                            "tool_use_id" to m.toolCallId,
-                            "content" to m.content,
-                        ),
-                    ),
-                )
+                m.role == "tool" && m.toolCallId != null -> {
+                    val block = linkedMapOf<String, Any?>(
+                        "type" to "tool_result",
+                        "tool_use_id" to m.toolCallId,
+                        "content" to m.content,
+                    )
+                    val last = nonSystem.lastOrNull()
+                    if (last != null && last["role"] == "user" && last["content"] is MutableList<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        (last["content"] as MutableList<Any?>).add(block)
+                    } else {
+                        nonSystem.add(linkedMapOf("role" to "user", "content" to mutableListOf<Any?>(block)))
+                    }
+                }
                 m.role == "assistant" && m.toolCalls.isNotEmpty() -> {
                     val blocks = ArrayList<Any?>()
                     if (m.content.isNotBlank()) blocks.add(linkedMapOf("type" to "text", "text" to m.content))
@@ -375,9 +383,9 @@ class AnthropicAdapter : ProviderAdapter {
                             ),
                         )
                     }
-                    linkedMapOf<String, Any?>("role" to "assistant", "content" to blocks)
+                    nonSystem.add(linkedMapOf("role" to "assistant", "content" to blocks))
                 }
-                else -> linkedMapOf<String, Any?>("role" to (if (m.role == "tool") "user" else m.role), "content" to m.content)
+                else -> nonSystem.add(linkedMapOf("role" to (if (m.role == "tool") "user" else m.role), "content" to m.content))
             }
         }
         val payload: Obj = linkedMapOf(
@@ -396,7 +404,7 @@ class AnthropicAdapter : ProviderAdapter {
                 )
             }
         }
-        return HttpRequestSpec("POST", endpoint(provider.baseUrl), headers, StrictJson.stringify(payload), stream = false)
+        return HttpRequestSpec("POST", endpoint(provider.baseUrl), headers, StrictJson.stringify(payload), connectTimeoutMs = req.connectTimeoutMs, readTimeoutMs = req.readTimeoutMs, stream = false)
     }
 
     override fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse {
@@ -433,7 +441,7 @@ class AnthropicAdapter : ProviderAdapter {
         headers["x-api-key"] = apiKey
         headers["anthropic-version"] = "2023-06-01"
         headers.putAll(provider.customHeaders)
-        val b = provider.baseUrl.trim().trimEnd('/')
+        val b = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
         return HttpRequestSpec("GET", "$b/models", headers, connectTimeoutMs = 12_000, readTimeoutMs = 15_000)
     }
 }
@@ -446,19 +454,25 @@ class GeminiAdapter : ProviderAdapter {
         headers.putAll(provider.customHeaders)
 
         val systemText = req.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }
-        val contents = req.messages.filter { it.role != "system" }.map { m ->
+        // Merge consecutive user/functionResponse turns so Gemini accepts parallel multi-tool worker turns
+        val contents = ArrayList<Obj>()
+        for (m in req.messages.filter { it.role != "system" }) {
             when {
-                m.role == "tool" && !m.toolName.isNullOrBlank() -> linkedMapOf<String, Any?>(
-                    "role" to "user",
-                    "parts" to listOf(
-                        linkedMapOf<String, Any?>(
-                            "functionResponse" to linkedMapOf<String, Any?>(
-                                "name" to m.toolName,
-                                "response" to linkedMapOf<String, Any?>("result" to m.content),
-                            ),
+                m.role == "tool" && !m.toolName.isNullOrBlank() -> {
+                    val part = linkedMapOf<String, Any?>(
+                        "functionResponse" to linkedMapOf<String, Any?>(
+                            "name" to m.toolName,
+                            "response" to linkedMapOf<String, Any?>("result" to m.content),
                         ),
-                    ),
-                )
+                    )
+                    val last = contents.lastOrNull()
+                    if (last != null && last["role"] == "user" && last["parts"] is MutableList<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        (last["parts"] as MutableList<Any?>).add(part)
+                    } else {
+                        contents.add(linkedMapOf("role" to "user", "parts" to mutableListOf<Any?>(part)))
+                    }
+                }
                 m.role == "assistant" && m.toolCalls.isNotEmpty() -> {
                     val parts = ArrayList<Any?>()
                     if (m.content.isNotBlank()) parts.add(linkedMapOf("text" to m.content))
@@ -472,20 +486,31 @@ class GeminiAdapter : ProviderAdapter {
                             ),
                         )
                     }
-                    linkedMapOf<String, Any?>("role" to "model", "parts" to parts)
+                    contents.add(linkedMapOf("role" to "model", "parts" to parts))
                 }
-                else -> linkedMapOf<String, Any?>(
-                    "role" to (if (m.role == "assistant") "model" else "user"),
-                    "parts" to listOf(linkedMapOf("text" to m.content)),
-                )
+                else -> {
+                    val role = if (m.role == "assistant") "model" else "user"
+                    val part = linkedMapOf<String, Any?>("text" to m.content)
+                    val last = contents.lastOrNull()
+                    if (last != null && last["role"] == role && last["parts"] is MutableList<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        (last["parts"] as MutableList<Any?>).add(part)
+                    } else {
+                        contents.add(linkedMapOf("role" to role, "parts" to mutableListOf<Any?>(part)))
+                    }
+                }
             }
+        }
+        val genCfg: Obj = linkedMapOf(
+            "temperature" to profile.temperature,
+            "maxOutputTokens" to (req.maxTokensOverride ?: profile.maxTokens).toLong(),
+        )
+        if (req.jsonMode && req.tools.isEmpty()) {
+            genCfg["responseMimeType"] = "application/json"
         }
         val payload: Obj = linkedMapOf(
             "contents" to contents,
-            "generationConfig" to linkedMapOf(
-                "temperature" to profile.temperature,
-                "maxOutputTokens" to (req.maxTokensOverride ?: profile.maxTokens).toLong(),
-            ),
+            "generationConfig" to genCfg,
         )
         if (systemText.isNotBlank()) {
             payload["systemInstruction"] = linkedMapOf("parts" to listOf(linkedMapOf("text" to systemText)))
@@ -503,9 +528,10 @@ class GeminiAdapter : ProviderAdapter {
                 ),
             )
         }
-        val b = provider.baseUrl.trim().trimEnd('/')
-        val url = "$b/models/${profile.modelId}:generateContent"
-        return HttpRequestSpec("POST", url, headers, StrictJson.stringify(payload), stream = false)
+        val b = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
+        val cleanModel = profile.modelId.trim().removePrefix("models/")
+        val url = "$b/models/$cleanModel:generateContent"
+        return HttpRequestSpec("POST", url, headers, StrictJson.stringify(payload), connectTimeoutMs = req.connectTimeoutMs, readTimeoutMs = req.readTimeoutMs, stream = false)
     }
 
     override fun parseResponse(resp: HttpResponseData, streaming: Boolean): LlmResponse {
@@ -547,7 +573,7 @@ class GeminiAdapter : ProviderAdapter {
         val headers = LinkedHashMap<String, String>()
         if (apiKey.isNotBlank()) headers["x-goog-api-key"] = apiKey
         headers.putAll(provider.customHeaders)
-        val b = provider.baseUrl.trim().trimEnd('/')
+        val b = ProviderUrlNormalizer.normalizeBaseUrl(provider.baseUrl)
         return HttpRequestSpec("GET", "$b/models", headers, connectTimeoutMs = 12_000, readTimeoutMs = 15_000)
     }
 }

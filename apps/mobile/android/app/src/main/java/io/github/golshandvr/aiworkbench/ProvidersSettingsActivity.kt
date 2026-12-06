@@ -339,28 +339,39 @@ class ProvidersSettingsActivity : Activity() {
     private fun testProvider(provider: ProviderConnection) {
         testLoader.start("Testing ${provider.name} & checking quota…")
         executor.execute {
-            val gw = AutonomyRuntimeHolder.gateway(this)
-            val res = gw.testConnection(provider)
-            val quota = gw.probeQuota(provider)
-            AutonomyRuntimeHolder.configStore(this).update { cfg ->
-                cfg.copy(
-                    providers = cfg.providers.map { p ->
-                        if (p.id == provider.id) {
-                            p.copy(
-                                status = if (res.ok) "ok" else "error",
-                                lastTestedAt = State.nowUtc(),
-                                lastError = if (res.ok) "" else res.message,
-                                quota = quota,
-                            )
-                        } else p
-                    },
-                )
+            val outcome = runCatching {
+                val gw = AutonomyRuntimeHolder.gateway(this)
+                val res = gw.testConnection(provider)
+                val quota = gw.probeQuota(provider)
+                AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                    cfg.copy(
+                        providers = cfg.providers.map { p ->
+                            if (p.id == provider.id) {
+                                p.copy(
+                                    status = if (res.ok) "ok" else "error",
+                                    lastTestedAt = State.nowUtc(),
+                                    lastError = if (res.ok) "" else res.message,
+                                    quota = quota,
+                                )
+                            } else p
+                        },
+                    )
+                }
+                res
             }
             main.post {
-                if (isFinishing || isDestroyed) return@post
                 testLoader.stop()
-                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-                render()
+                if (isFinishing || isDestroyed) return@post
+                outcome.fold(
+                    onSuccess = { res ->
+                        Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
+                        render()
+                    },
+                    onFailure = { e ->
+                        Toast.makeText(this, e.message ?: "Connection test failed", Toast.LENGTH_LONG).show()
+                        render()
+                    },
+                )
             }
         }
     }

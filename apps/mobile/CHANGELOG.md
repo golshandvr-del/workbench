@@ -1,5 +1,13 @@
 # AI Workbench Mobile — Changelog
 
+## [4.9.2] - 2026-12-06
+
+### Comprehensive Full-Repo Audit & Multi-Provider Reliability Fixes
+- **Fixed Timeout & URL Propagation Across ALL 3 Adapters (`LlmGateway.kt`):** `GeminiAdapter`, `AnthropicAdapter`, and `OpenAiCompatibleAdapter` now all enforce `req.connectTimeoutMs`/`req.readTimeoutMs` (eliminating 90s hangs on Gemini/Anthropic `Test Model`), normalize Base URLs on both chat and `/models` test requests, and strip accidental `models/` prefixes on Gemini model IDs.
+- **Fixed Multi-Tool Worker Turns on Gemini & Anthropic (`LlmGateway.kt`):** Consecutive `functionResponse` (Gemini) and `tool_result` (Anthropic) turns are now merged into a single `user` turn so parallel tool calls (Economy Mode) never fail with HTTP 400 role-alternation errors; added `responseMimeType = "application/json"` for Gemini `jsonMode`.
+- **Hardened Keystore & Skill Import Security (`AndroidSecretVault.kt`, `LibraryActivity.kt`):** `AndroidSecretVault.has()` now verifies the key is actually decryptable; `LibraryActivity.addSkillDialog()` now uses themed `Ui5.sheetDialog` + `Ui5.input` and enforces `SkillSecurityScanner` to block high-risk prompt-injection / credential-exfiltration skills.
+- **UI & Desktop Repo Hygiene (`ProvidersSettingsActivity.kt`, `apps/desktop/release_manifest.json`, `install.ps1`):** Fixed mid-word `AUTONOMOUS` wrapping in policy stat tile (`AUTO`), wrapped `testProvider()` in guaranteed loader cleanup, and reconciled Desktop `check_installer_manifest.py` (100% PASS).
+
 ## [4.9.1] - 2026-12-06
 
 ### Critical On-Device Bug Fixes (Real-Phone Feedback)

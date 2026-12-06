@@ -19,7 +19,13 @@ import io.github.golshandvr.aiworkbench.autonomy.HttpRequestSpec
 import io.github.golshandvr.aiworkbench.autonomy.HttpResponseData
 import io.github.golshandvr.aiworkbench.autonomy.HttpTransport
 import io.github.golshandvr.aiworkbench.autonomy.InMemorySecretStore
+import io.github.golshandvr.aiworkbench.autonomy.AnthropicAdapter
+import io.github.golshandvr.aiworkbench.autonomy.GeminiAdapter
 import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
+import io.github.golshandvr.aiworkbench.autonomy.LlmMessage
+import io.github.golshandvr.aiworkbench.autonomy.LlmRequest
+import io.github.golshandvr.aiworkbench.autonomy.LlmToolCall
+import io.github.golshandvr.aiworkbench.autonomy.OpenAiCompatibleAdapter
 import io.github.golshandvr.aiworkbench.autonomy.MissionReplayBuilder
 import io.github.golshandvr.aiworkbench.autonomy.ModelCapabilityProfile
 import io.github.golshandvr.aiworkbench.autonomy.ModelCatalogStore
@@ -317,5 +323,50 @@ class EcosystemAndObservabilityTest {
         val rec = SmartNextActionEngine.evaluate("demo", st, cfg, isRunning = false, hasApiKey = { true })
         assertEquals(RecoveryActionId.RETRY_FAILED_TASKS, rec.primaryAction.id)
         assertTrue(rec.primaryAction.label.contains("Google Gemini"))
+    }
+
+    @Test
+    fun `regression v492 - gemini, anthropic, and openai adapters honor timeouts, normalize URLs, and merge multi-tool turns`() {
+        // 1. GeminiAdapter: fast timeouts, models/ prefix stripping, jsonMode, and merged functionResponse turns
+        val gemProv = ProviderConnection("p-gem", "Gemini", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models")
+        val gemProf = ModelProfile("m-gem", "Gemini", "p-gem", "models/gemini-2.5-flash")
+        val gemReq = LlmRequest(
+            projectId = "p",
+            messages = listOf(
+                LlmMessage("user", "Write two files"),
+                LlmMessage("assistant", "", toolCalls = listOf(LlmToolCall("c1", "write_file", """{"path":"a.kt"}"""), LlmToolCall("c2", "write_file", """{"path":"b.kt"}"""))),
+                LlmMessage("tool", "Wrote a.kt", toolCallId = "c1", toolName = "write_file"),
+                LlmMessage("tool", "Wrote b.kt", toolCallId = "c2", toolName = "write_file"),
+            ),
+            jsonMode = true,
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 15_000,
+        )
+        val gemHttp = GeminiAdapter().buildRequest(gemProv, gemProf, "AIzaTestKey123", gemReq)
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", gemHttp.url)
+        assertEquals(10_000, gemHttp.connectTimeoutMs)
+        assertEquals(15_000, gemHttp.readTimeoutMs)
+        assertTrue(gemHttp.body!!.contains(""""responseMimeType":"application/json""""))
+        val gemBody = io.github.golshandvr.aiworkbench.core.Json.parseObj(gemHttp.body!!)
+        val gemContents = io.github.golshandvr.aiworkbench.core.Json.list(gemBody["contents"])
+        assertEquals("Consecutive Gemini functionResponse turns must merge into 1 user turn (3 turns total)", 3, gemContents.size)
+
+        // 2. AnthropicAdapter: merged tool_result blocks + timeouts + normalized URL
+        val antProv = ProviderConnection("p-ant", "Anthropic", ApiFormat.ANTHROPIC, "https://api.anthropic.com/v1/messages")
+        val antProf = ModelProfile("m-ant", "Claude", "p-ant", "claude-3-5-sonnet-latest")
+        val antHttp = AnthropicAdapter().buildRequest(antProv, antProf, "sk-ant-123", gemReq)
+        assertEquals("https://api.anthropic.com/v1/messages", antHttp.url)
+        assertEquals(10_000, antHttp.connectTimeoutMs)
+        assertEquals(15_000, antHttp.readTimeoutMs)
+        val antBody = io.github.golshandvr.aiworkbench.core.Json.parseObj(antHttp.body!!)
+        val antMsgs = io.github.golshandvr.aiworkbench.core.Json.list(antBody["messages"])
+        assertEquals("Consecutive Anthropic tool_result turns must merge into 1 user turn (3 turns total)", 3, antMsgs.size)
+
+        // 3. OpenAiCompatibleAdapter: buildTestRequest strips /chat/completions before appending /models
+        val oaiProv = ProviderConnection("p-or", "OpenRouter", ApiFormat.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1/chat/completions")
+        val oaiTest = OpenAiCompatibleAdapter().buildTestRequest(oaiProv, "sk-or-123")
+        assertEquals("https://openrouter.ai/api/v1/models", oaiTest.url)
+        val oaiChat = OpenAiCompatibleAdapter().buildRequest(oaiProv, ModelProfile("m", "M", "p-or", "free"), "sk-or-123", gemReq)
+        assertEquals(15_000, oaiChat.readTimeoutMs)
     }
 }

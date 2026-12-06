@@ -11,6 +11,8 @@ import android.widget.Spinner
 import android.widget.Toast
 import io.github.golshandvr.aiworkbench.autonomy.AgentTemplate
 import io.github.golshandvr.aiworkbench.autonomy.SkillDefinition
+import io.github.golshandvr.aiworkbench.autonomy.SkillSecurityScanner
+import io.github.golshandvr.aiworkbench.autonomy.SkillSecurityStatus
 import io.github.golshandvr.aiworkbench.core.State
 import java.util.UUID
 
@@ -172,32 +174,45 @@ class LibraryActivity : Activity() {
     }
 
     private fun addSkillDialog() {
-        val nameIn = EditText(this).apply { hint = "Skill name (e.g. Android Room Migrations)" }
+        val nameIn = Ui5.input(this, "Skill name (e.g. Android Room Migrations)")
         val catSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@LibraryActivity, android.R.layout.simple_spinner_dropdown_item, listOf("engineering", "architecture", "quality", "security", "docs"))
         }
-        val descIn = EditText(this).apply { hint = "Short description" }
-        val bodyIn = EditText(this).apply { hint = "Skill instructions (skill.md content)"; minLines = 4 }
+        val descIn = Ui5.input(this, "Short description")
+        val bodyIn = Ui5.input(this, "Skill instructions (SKILL.md content)", minLines = 4)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = Ui5.dp(this@LibraryActivity, 16); setPadding(p, p, p, p)
             addView(nameIn); addView(catSpinner); addView(descIn); addView(bodyIn)
         }
-        AlertDialog.Builder(this).setTitle(R.string.library_add_skill).setView(box)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val n = nameIn.text.toString().trim()
-                val content = bodyIn.text.toString().trim()
-                if (n.isEmpty() || content.isEmpty()) return@setPositiveButton
-                val skill = SkillDefinition(
-                    id = "skill-${UUID.randomUUID().toString().take(8)}",
-                    name = n,
-                    category = catSpinner.selectedItem.toString(),
-                    description = descIn.text.toString().trim(),
-                    content = content,
-                    untrustedImported = true,
+        Ui5.sheetDialog(this, getString(R.string.library_add_skill), box, "Scan & Save Skill", {
+            val n = nameIn.text.toString().trim()
+            val content = bodyIn.text.toString().trim()
+            if (n.isEmpty() || content.isEmpty()) {
+                Toast.makeText(this, "Name and instructions are required", Toast.LENGTH_SHORT).show()
+                return@sheetDialog
+            }
+            val syntheticMd = "---\nname: $n\ndescription: ${descIn.text.toString().trim().ifEmpty { n }}\ncategory: ${catSpinner.selectedItem}\n---\n$content"
+            val (_, scanReport) = SkillSecurityScanner.validateAndScan(syntheticMd)
+            if (scanReport.securityStatus == SkillSecurityStatus.HIGH_RISK) {
+                Ui5.sheetDialog(
+                    this,
+                    "Blocked High-Risk Skill",
+                    Ui5.body(this, "Security scanner blocked this skill:\n" + scanReport.securityFindings.joinToString("\n"), color = "text"),
+                    "OK",
                 )
-                AutonomyRuntimeHolder.configStore(this).update { it.copy(skills = it.skills + skill) }
-                render()
-            }.setNegativeButton(android.R.string.cancel, null).show()
+                return@sheetDialog
+            }
+            val skill = SkillDefinition(
+                id = "skill-${UUID.randomUUID().toString().take(8)}",
+                name = n,
+                category = catSpinner.selectedItem.toString(),
+                description = descIn.text.toString().trim(),
+                content = content,
+                untrustedImported = true,
+            )
+            AutonomyRuntimeHolder.configStore(this).update { it.copy(skills = it.skills + skill) }
+            Toast.makeText(this, "Skill validated and saved", Toast.LENGTH_SHORT).show()
+            render()
+        }, "Cancel")
     }
 }

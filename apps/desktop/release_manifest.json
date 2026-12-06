@@ -924,6 +924,18 @@
     {
       "path": "test_perf_budgets.py",
       "source": "apps/desktop/tests/test_perf_budgets.py"
+    },
+    {
+      "path": "aiwb/v2/file_transaction.py",
+      "source": "apps/desktop/src/aiwb/v2/file_transaction.py"
+    },
+    {
+      "path": "test_session39_repairs.py",
+      "source": "apps/desktop/tests/test_session39_repairs.py"
+    },
+    {
+      "path": "test_session40_repairs.py",
+      "source": "apps/desktop/tests/test_session40_repairs.py"
     }
   ],
   "zip_timestamp": [
