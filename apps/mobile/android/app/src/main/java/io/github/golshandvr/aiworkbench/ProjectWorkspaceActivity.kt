@@ -7,6 +7,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
+import java.util.UUID
+import java.io.ByteArrayOutputStream
+import io.github.golshandvr.aiworkbench.core.State
+import io.github.golshandvr.aiworkbench.autonomy.LlmImageAttachment
+import io.github.golshandvr.aiworkbench.autonomy.ChatMessage
+import android.util.Base64
+import android.provider.OpenableColumns
+import android.net.Uri
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.text.InputType
 import android.os.Handler
 import android.os.Looper
@@ -65,6 +76,11 @@ class ProjectWorkspaceActivity : Activity() {
     private var lastRenderedRev = -1
     private var lastRenderedLive = ""
     private var lastRenderedRunning = false
+    private var currentBrowseDir = ""
+    private val pendingChatImages = ArrayList<LlmImageAttachment>()
+    private var pendingChatFileName: String = ""
+    private var pendingChatFileText: String = ""
+    private var chatDraftText: String = "" 
 
     private val tabs = listOf("chat" to "PM Chat", "team" to "AI Team", "files" to "Files", "events" to "Events")
 
@@ -204,7 +220,84 @@ class ProjectWorkspaceActivity : Activity() {
                     }
                 } ?: error("Cannot open output stream for ZIP")
             }
+        } else if (requestCode == REQ_ATTACH_CHAT_FILE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            handleChatAttachmentPicked(uri)
         }
+    }
+
+    private fun handleChatAttachmentPicked(uri: Uri) {
+        executor.execute {
+            val outcome = runCatching {
+                val mime = contentResolver.getType(uri).orEmpty()
+                var displayName = "attachment"
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) displayName = c.getString(0).orEmpty().ifEmpty { displayName }
+                }
+                val isImage = mime.startsWith("image/") || displayName.lowercase().let {
+                    it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp")
+                }
+                val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read selected file")
+                if (isImage) {
+                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        ?: error("Unsupported image format")
+                    val maxDim = 1280
+                    val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                        val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+                        Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1), (bmp.height * ratio).toInt().coerceAtLeast(1), true)
+                    } else bmp
+                    val baos = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    val jpgBytes = baos.toByteArray()
+                    val b64 = Base64.encodeToString(jpgBytes, Base64.NO_WRAP)
+                    Triple(true, displayName, LlmImageAttachment("image/jpeg", b64, displayName) to "${jpgBytes.size / 1024} KB")
+                } else {
+                    val text = rawBytes.take(24_000).toByteArray().toString(Charsets.UTF_8)
+                    Triple(false, displayName, text to "${rawBytes.size} bytes")
+                }
+            }
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                outcome.fold(
+                    onSuccess = { (isImg, name, payload) ->
+                        if (isImg) {
+                            val (imgAtt, sizeLabel) = payload as Pair<*, *>
+                            pendingChatImages.add(imgAtt as LlmImageAttachment)
+                            Toast.makeText(this, "Attached image: $name ($sizeLabel)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val (txt, sizeLabel) = payload as Pair<*, *>
+                            pendingChatFileName = name
+                            pendingChatFileText = txt as String
+                            Toast.makeText(this, "Attached file: $name ($sizeLabel)", Toast.LENGTH_SHORT).show()
+                        }
+                        render()
+                    },
+                    onFailure = { e ->
+                        Toast.makeText(this, "Attachment failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    },
+                )
+            }
+        }
+    }
+
+    private fun pickChatAttachment() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "text/*", "application/json", "application/xml"))
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_ATTACH_CHAT_FILE)
+    }
+
+    private fun openExternalUrl(url: String) {
+        if (!url.startsWith("https://")) {
+            Toast.makeText(this, "Invalid URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Toast.makeText(this, "No browser app found", Toast.LENGTH_SHORT).show() }
     }
 
     private fun exportProjectZip() {
@@ -511,17 +604,53 @@ class ProjectWorkspaceActivity : Activity() {
                 addView(chipRow)
             })
 
+            if (chatDraftText.isNotEmpty()) input.setText(chatDraftText)
+            if (pendingChatImages.isNotEmpty() || pendingChatFileName.isNotEmpty()) {
+                val attSummary = buildString {
+                    if (pendingChatImages.isNotEmpty()) append("Images (${pendingChatImages.size}): ${pendingChatImages.joinToString(", ") { it.displayName }}")
+                    if (pendingChatFileName.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("File: $pendingChatFileName")
+                    }
+                }
+                addView(Ui5.badge(this@ProjectWorkspaceActivity, "ATTACHED · $attSummary", "active"))
+                addView(Ui5.button(this@ProjectWorkspaceActivity, "Clear Attachment(s)") {
+                    pendingChatImages.clear()
+                    pendingChatFileName = ""
+                    pendingChatFileText = ""
+                    chatDraftText = input.text.toString()
+                    render()
+                })
+            }
             addView(input)
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "Send to Project Manager", primary = true) {
-                val txt = input.text.toString().trim()
-                if (txt.isEmpty()) return@button
-                input.setText("")
-                sendWithStreaming(txt, pmProfile?.displayName ?: "API")
-            })
+            addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, listOf(
+                Ui5.ActionSpec("Attach Image / File", "secondary") {
+                    chatDraftText = input.text.toString()
+                    pickChatAttachment()
+                },
+                Ui5.ActionSpec("Send to PM", "primary") {
+                    val baseTxt = input.text.toString().trim()
+                    if (baseTxt.isEmpty() && pendingChatImages.isEmpty() && pendingChatFileName.isEmpty()) return@ActionSpec
+                    val fullTxt = buildString {
+                        if (baseTxt.isNotEmpty()) append(baseTxt)
+                        if (pendingChatFileName.isNotEmpty()) {
+                            if (isNotEmpty()) append("\n\n")
+                            append("[Attached file: $pendingChatFileName]\n```\n$pendingChatFileText\n```")
+                        }
+                    }
+                    val imgsToSend = ArrayList(pendingChatImages)
+                    pendingChatImages.clear()
+                    pendingChatFileName = ""
+                    pendingChatFileText = ""
+                    chatDraftText = ""
+                    input.setText("")
+                    sendWithStreaming(fullTxt, pmProfile?.displayName ?: "API", imgsToSend)
+                },
+            )))
         })
     }
 
-    private fun sendWithStreaming(txt: String, modelLabel: String) {
+    private fun sendWithStreaming(txt: String, modelLabel: String, images: List<LlmImageAttachment> = emptyList()) {
         val loader = chatLoader
         loader?.start("Sending request to $modelLabel…")
         main.postDelayed({
@@ -535,7 +664,7 @@ class ProjectWorkspaceActivity : Activity() {
         var firstChunk = true
         executor.execute {
             val outcome = runCatching {
-                AutonomyRuntimeHolder.engineFor(this, projectId).sendUserMessage(txt) { chunk ->
+                AutonomyRuntimeHolder.engineFor(this, projectId).sendUserMessage(txt, images) { chunk ->
                     acc.append(chunk)
                     val snapshot = acc.toString()
                     val isFirst = firstChunk
@@ -733,17 +862,93 @@ class ProjectWorkspaceActivity : Activity() {
         })
 
         content.addView(Ui5.card(this).apply {
-            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Local Workspace Files (${files.size})"))
-            if (files.isEmpty()) addView(Ui5.body(this@ProjectWorkspaceActivity, "No files created yet."))
-            for (rel in files.take(40)) {
-                addView(Ui5.button(this@ProjectWorkspaceActivity, rel) { openFileDialog(rel) })
+            addView(Ui5.caps(this@ProjectWorkspaceActivity, "Workspace File Explorer (${files.size} files)"))
+            val curPrefix = if (currentBrowseDir.isEmpty()) "" else "$currentBrowseDir/"
+            val crumb = if (currentBrowseDir.isEmpty()) "/ (Project Root)" else "/ ${currentBrowseDir.replace("/", " / ")}"
+            addView(Ui5.badge(this@ProjectWorkspaceActivity, crumb, "active"))
+
+            // Top Fixed Explorer Toolbar (always on top, never buried below files)
+            val topActions = ArrayList<Ui5.ActionSpec>()
+            if (currentBrowseDir.isNotEmpty()) {
+                topActions.add(Ui5.ActionSpec("← Up", "secondary") {
+                    currentBrowseDir = currentBrowseDir.substringBeforeLast('/', "")
+                    render()
+                })
             }
-            addView(Ui5.button(this@ProjectWorkspaceActivity, "New File") { createOrEditFileDialog("", "") })
+            topActions.add(Ui5.ActionSpec("+ New File", "primary") {
+                createOrEditFileDialog(curPrefix, "")
+            })
+            topActions.add(Ui5.ActionSpec("+ Folder", "secondary") {
+                val (fWrap, fIn) = Ui5.labeledInput(this@ProjectWorkspaceActivity, "Folder Name", "e.g. utils or res/drawable")
+                Ui5.sheetDialog(this@ProjectWorkspaceActivity, "Create Folder", fWrap, "Create", {
+                    val clean = fIn.text.toString().trim().trim('/').replace("..", "")
+                    if (clean.isNotEmpty()) {
+                        val target = File(store.filesDir, curPrefix + clean)
+                        target.mkdirs()
+                        currentBrowseDir = (curPrefix + clean).trim('/')
+                        render()
+                    }
+                }, "Cancel")
+            })
+            addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, topActions))
             addView(Ui5.button(this@ProjectWorkspaceActivity, "Run Local Syntax Validation") {
                 val res = backend.runCommand(store.filesDir, "check-syntax")
                 val msg = res.stdout + (if (res.stderr.isNotBlank()) "\n${res.stderr}" else "")
                 Ui5.sheetDialog(this@ProjectWorkspaceActivity, if (res.ok) "Validation Passed" else "Validation Issues", Ui5.body(this@ProjectWorkspaceActivity, msg, role = "mono", color = "text"))
             })
+            addView(Ui5.divider(this@ProjectWorkspaceActivity))
+
+            // Compute immediate child folders & immediate child files in currentBrowseDir
+            val activeDir = if (currentBrowseDir.isEmpty()) store.filesDir else File(store.filesDir, currentBrowseDir)
+            val diskSubDirs = activeDir.listFiles().orEmpty()
+                .filter { it.isDirectory && !it.name.startsWith(".aiwb") && it.name != ".git" }
+                .map { it.name }.toSet()
+            val childFolders = LinkedHashMap<String, Int>()
+            for (d in diskSubDirs) childFolders[d] = 0
+            val directFiles = ArrayList<String>()
+
+            for (rel in files) {
+                if (curPrefix.isNotEmpty() && !rel.startsWith(curPrefix)) continue
+                val rest = rel.removePrefix(curPrefix)
+                val slash = rest.indexOf('/')
+                if (slash > 0) {
+                    val folderName = rest.substring(0, slash)
+                    childFolders[folderName] = (childFolders[folderName] ?: 0) + 1
+                } else if (rest.isNotEmpty()) {
+                    directFiles.add(rel)
+                }
+            }
+
+            if (childFolders.isEmpty() && directFiles.isEmpty()) {
+                addView(Ui5.body(this@ProjectWorkspaceActivity, "This folder is empty."))
+            } else {
+                // 1. Folders first
+                for ((folderName, count) in childFolders.entries.sortedBy { it.key.lowercase() }) {
+                    val countLabel = if (count == 1) "1 file" else "$count files"
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "📁  $folderName/   ($countLabel)") {
+                        currentBrowseDir = if (currentBrowseDir.isEmpty()) folderName else "$currentBrowseDir/$folderName"
+                        render()
+                    }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+                }
+                // 2. Direct files in current folder
+                for (rel in directFiles.sortedBy { it.lowercase() }) {
+                    val name = rel.substringAfterLast('/')
+                    val f = File(store.filesDir, rel)
+                    val sz = if (f.isFile) {
+                        val b = f.length()
+                        if (b >= 1024) "${"%.1f".format(b / 1024.0)} KB" else "$b B"
+                    } else ""
+                    val icon = when {
+                        name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".py") -> "🧩"
+                        name.endsWith(".xml") || name.endsWith(".json") || name.endsWith(".yml") || name.endsWith(".kts") -> "⚙️"
+                        name.endsWith(".md") || name.endsWith(".txt") -> "📝"
+                        else -> "📄"
+                    }
+                    addView(Ui5.button(this@ProjectWorkspaceActivity, "$icon  $name   ($sz)") { openFileDialog(rel) }.apply {
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    })
+                }
+            }
         })
 
         content.addView(Ui5.card(this).apply {
@@ -1082,13 +1287,25 @@ class ProjectWorkspaceActivity : Activity() {
 
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(Ui5.badge(this, if (vault.has()) "GITHUB CONNECTED (KEYSTORE)" else "NOT CONNECTED", if (vault.has()) "ok" else "warn"))
+        val repoUrl = if (binding.isBound) binding.htmlUrl.ifEmpty { "https://github.com/${binding.fullName}" } else ""
         box.addView(Ui5.body(
             this,
-            if (binding.isBound) "Repo: ${binding.fullName} (ID ${binding.repositoryId}, ${if (binding.isPrivate) "Private" else "Public"})\nSync: ${binding.syncState.wire} · Branch: ${binding.activeBranch}"
+            if (binding.isBound) "Repo: ${binding.fullName} (ID ${binding.repositoryId}, ${if (binding.isPrivate) "Private" else "Public"})\nURL: $repoUrl\nSync: ${binding.syncState.wire} · Branch: ${binding.activeBranch}"
             else "Local-only project. Connect GitHub to auto-create a private repository, push workspace files, or dispatch GitHub Actions.",
             role = "mono",
             color = "text",
-        ))
+        ).apply { setTextIsSelectable(true) })
+        if (binding.isBound && repoUrl.isNotEmpty()) {
+            box.addView(Ui5.buttonRow(this, listOf(
+                Ui5.ActionSpec("Open on GitHub", "primary") { openExternalUrl(repoUrl) },
+                Ui5.ActionSpec("Copy URL", "secondary") {
+                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("GitHub Repo", repoUrl))
+                    Toast.makeText(this, "Copied: $repoUrl", Toast.LENGTH_SHORT).show()
+                },
+                Ui5.ActionSpec("Releases / APKs", "secondary") { openExternalUrl("$repoUrl/releases") },
+            )))
+        }
         val tokenActions = ArrayList<Ui5.ActionSpec>()
         tokenActions.add(Ui5.ActionSpec(if (vault.has()) "Update Token" else "Connect GitHub", if (!vault.has()) "primary" else "secondary") {
             val (tokWrap, tokIn) = Ui5.labeledInput(this, "GitHub Fine-Grained Token", "ghp_... or github_pat_...")
@@ -1117,6 +1334,15 @@ class ProjectWorkspaceActivity : Activity() {
                     val tok = vault.load() ?: error("GitHub token missing")
                     val b = GitHubLifecycleClient(tok).createOrBindRepositoryIdempotent(projectId, projectId, isPrivate = true)
                     bindStore.update { b }
+                    val url = b.htmlUrl.ifEmpty { "https://github.com/${b.fullName}" }
+                    AutonomyRuntimeHolder.projectStore(this, projectId).update { cur ->
+                        cur.copy(conversations = cur.conversations + ChatMessage(
+                            id = "MSG-${UUID.randomUUID().toString().take(8)}",
+                            role = "manager",
+                            content = "GitHub repository bound successfully: $url (branch: ${b.activeBranch}, private: ${b.isPrivate}).",
+                            timestamp = State.nowUtc(),
+                        ))
+                    }
                 }
             })
         }
@@ -1171,7 +1397,12 @@ class ProjectWorkspaceActivity : Activity() {
             box.addView(Ui5.divider(this))
             box.addView(Ui5.caps(this, "Recent Remote Runs (${runs.size})"))
             for (r in runs.reversed().take(5)) {
-                box.addView(Ui5.body(this, "[${r.state.wire.uppercase()}] ${r.request.workflowFile} (#${r.remoteRunId}) ${r.conclusion}", role = "mono"))
+                val label = "[${r.state.wire.uppercase()}] ${r.request.workflowFile} (#${r.remoteRunId}) ${r.conclusion}".trim()
+                if (r.htmlUrl.startsWith("https://")) {
+                    box.addView(Ui5.button(this, "$label  ↗") { openExternalUrl(r.htmlUrl) })
+                } else {
+                    box.addView(Ui5.body(this, label, role = "mono"))
+                }
             }
         }
         Ui5.sheetDialog(this, "GitHub & Remote Execution", box, "Close")
@@ -1210,5 +1441,6 @@ class ProjectWorkspaceActivity : Activity() {
         const val EXTRA_OPEN_GITHUB = "open_github"
         private const val STATE_TAB = "active_tab"
         private const val REQ_EXPORT_ZIP = 4301
+        private const val REQ_ATTACH_CHAT_FILE = 4302
     }
 }

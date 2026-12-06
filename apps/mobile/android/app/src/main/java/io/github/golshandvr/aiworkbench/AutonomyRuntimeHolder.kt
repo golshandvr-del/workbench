@@ -130,6 +130,8 @@ object AutonomyRuntimeHolder {
             backend = backend,
             gitManager = gitManager(context, projectId),
             observabilityStore = observabilityStore(context, projectId),
+            githubBindingStore = githubBindingStore(context, projectId),
+            remoteExecutionStore = remoteExecutionStore(context, projectId),
         )
     }
 

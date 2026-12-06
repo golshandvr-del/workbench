@@ -43,6 +43,8 @@ class ProjectManagerEngine(
     private val backend: ExecutionBackend,
     private val gitManager: LocalGitManager,
     private val observabilityStore: AgentObservabilityStore? = null,
+    private val githubBindingStore: GitHubBindingStore? = null,
+    private val remoteExecutionStore: RemoteExecutionStore? = null,
 ) {
     private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
 
@@ -91,18 +93,60 @@ class ProjectManagerEngine(
      * Asks focused clarification questions when requirements are ambiguous, or
      * produces a structured [ProjectSpec] ready for explicit user approval.
      */
+    /** Builds a live, authoritative project status snapshot so the Project Manager NEVER hallucinates counts, APKs, or links. */
+    fun buildLiveStatusSnapshot(state: ProjectAutonomousState): String {
+        val files = runCatching { backend.listFiles(projectStore.filesDir) }.getOrDefault(emptyList())
+        val apkFiles = files.filter { it.endsWith(".apk", ignoreCase = true) || it.endsWith(".aab", ignoreCase = true) }
+        val done = state.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+        val active = state.tasks.count { it.status.isActive() }
+        val queued = state.tasks.count { it.status == WorkerTaskStatus.QUEUED }
+        val paused = state.tasks.count { it.status == WorkerTaskStatus.PAUSED }
+        val failed = state.tasks.count { it.status == WorkerTaskStatus.FAILED }
+        val gh = runCatching { githubBindingStore?.load() }.getOrNull()
+        val remoteRuns = runCatching { remoteExecutionStore?.loadAll().orEmpty() }.getOrDefault(emptyList())
+
+        return buildString {
+            appendLine("LIVE PROJECT SNAPSHOT (AUTHORITATIVE GROUND TRUTH — ALWAYS USE THESE EXACT NUMBERS):")
+            appendLine("- Project ID: ${state.projectId}")
+            appendLine("- Tasks Summary: $done/${state.tasks.size} ACCEPTED (Active=$active, Queued=$queued, Paused=$paused, Failed=$failed)")
+            if (state.tasks.isNotEmpty()) {
+                state.tasks.forEach { task ->
+                    val err = if (task.lastError.isNotBlank()) " | lastError=${task.lastError.take(100)}" else ""
+                    appendLine("  * ${task.id} [${task.status.wire.uppercase()}]: ${task.title}$err")
+                }
+            }
+            appendLine("- Workspace Files (${files.size} total): ${files.take(40).joinToString(", ").ifEmpty { "none" }}")
+            appendLine("- Built APK/AAB files present in local workspace: ${if (apkFiles.isEmpty()) "NONE (Android phone cannot run local Gradle builds; APKs MUST be built via GitHub Actions)" else apkFiles.joinToString(", ")}")
+            if (gh != null && gh.isBound) {
+                appendLine("- GitHub Repository: ${gh.htmlUrl.ifEmpty { "https://github.com/${gh.fullName}" }} (branch=${gh.activeBranch}, sync=${gh.syncState.wire}, private=${gh.isPrivate})")
+            } else {
+                appendLine("- GitHub Repository: NOT BOUND YET (user must open GitHub & Remote Execution to connect & bind a repo)")
+            }
+            if (remoteRuns.isNotEmpty()) {
+                appendLine("- Remote GitHub Actions Runs (${remoteRuns.size}):")
+                remoteRuns.takeLast(5).forEach { r ->
+                    appendLine("  * #${r.remoteRunId} ${r.request.workflowFile}: state=${r.state.wire}, conclusion=${r.conclusion.ifEmpty { "pending" }}, url=${r.htmlUrl}")
+                }
+            } else {
+                appendLine("- Remote GitHub Actions Runs: NONE dispatched yet")
+            }
+        }.trimEnd()
+    }
+
     fun sendUserMessage(
         userText: String,
+        images: List<LlmImageAttachment> = emptyList(),
         onStreamChunk: ((String) -> Unit)? = null,
     ): ManagerChatTurnResult {
         val trimmed = userText.trim()
-        if (trimmed.isEmpty()) throw ModelError("Message cannot be empty")
+        if (trimmed.isEmpty() && images.isEmpty()) throw ModelError("Message cannot be empty")
+        val displayContent = trimmed.ifEmpty { "[Attached ${images.size} image(s)]" }
         val managerCandidates = resolveManagerCandidates()
 
         val userMsg = ChatMessage(
             id = "MSG-${UUID.randomUUID().toString().take(8)}",
             role = "user",
-            content = trimmed,
+            content = displayContent,
             timestamp = State.nowUtc(),
         )
         val stateBefore = projectStore.update { st ->
@@ -111,12 +155,16 @@ class ProjectManagerEngine(
 
         val messages = ArrayList<LlmMessage>()
         messages.add(LlmMessage("system", MANAGER_CHAT_SYSTEM_PROMPT))
+        messages.add(LlmMessage("system", buildLiveStatusSnapshot(stateBefore)))
         if (stateBefore.spec.summary.isNotBlank()) {
             messages.add(LlmMessage("system", "Current structured specification:\n${stateBefore.spec.toMarkdown()}"))
         }
-        // Keep conversation window compact (last 12 turns) while relying on persisted spec
-        stateBefore.conversations.takeLast(12).forEach { m ->
-            messages.add(LlmMessage(if (m.role == "manager") "assistant" else "user", m.content))
+        // Keep conversation window compact (last 12 turns); attach multimodal images to the latest user turn
+        val recent = stateBefore.conversations.takeLast(12)
+        recent.forEachIndexed { idx, m ->
+            val role = if (m.role == "manager") "assistant" else "user"
+            val attachImgs = if (idx == recent.lastIndex && role == "user") images else emptyList()
+            messages.add(LlmMessage(role, m.content, images = attachImgs))
         }
 
         val (resp, _) = gateway.completeWithFailover(
@@ -775,6 +823,10 @@ class ProjectManagerEngine(
             - Do NOT ask questions whose answers are already known.
             - Progressively build a structured specification with goals, functional requirements, technical/environment constraints, proposed architecture, acceptance criteria, assumptions, and remaining uncertainties.
             - Once you have enough clarity, set "spec_ready_for_approval": true and present a concise summary so the user can approve it.
+            STRICT HONESTY & LIVE-STATE RULES (NEVER VIOLATE):
+            - ALWAYS check the LIVE PROJECT SNAPSHOT injected into the system context for exact task counts (e.g. 17/18 accepted), exact remaining tasks, workspace files, GitHub repository URL, and GitHub Actions runs. Never guess or reuse stale task counts from older messages.
+            - NEVER claim you started or completed a local Gradle/APK build, tested UI on a device, or pushed to GitHub unless it is explicitly shown in the LIVE PROJECT SNAPSHOT.
+            - Remember that AI Workbench runs on an Android phone and CANNOT compile APKs locally. If the user asks to build an APK, honestly explain that APK builds run remotely via GitHub Actions (direct them to tap 'GitHub' / 'GitHub & Remote Execution' to push code and dispatch a workflow), and provide the exact repository URL if bound.
             Always respond with a single JSON object:
             {
               "reply": "Clear conversational message to the user",

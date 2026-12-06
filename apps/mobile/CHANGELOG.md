@@ -1,5 +1,12 @@
 # AI Workbench Mobile — Changelog
 
+## 5.2.0 — Hierarchical File Explorer, Multimodal Chat Attachments, Live PM Telemetry & Direct GitHub Links
+
+- **Interactive Folder & File Explorer (`ProjectWorkspaceActivity.kt`)**: Replaced the flat 40-file list in the `Files` tab with a hierarchical folder/file explorer featuring a fixed top toolbar (breadcrumb, **← Up**, **+ New File**, **+ Folder**, **Validate Syntax**), sorted subfolders with file counts, and file rows with icons and sizes.
+- **Live Grounded Project Manager & Anti-Hallucination (`ProjectManagerEngine.kt`, `AutonomyRuntimeHolder.kt`)**: Injected an authoritative live project snapshot (exact `done/total` task counts, every task's real status, workspace files, absence of local APK builds, real GitHub repository URL, and real GitHub Actions runs) into every PM Chat turn with strict honesty rules so the PM never reports stale task counts or fabricates local APK builds.
+- **Multimodal Image / Screenshot & File Attachments in PM Chat (`LlmGateway.kt`, `ProjectManagerEngine.kt`, `ProjectWorkspaceActivity.kt`)**: Added **Attach Image / File** right in the PM Chat composer with automatic image downscaling/JPEG compression and full multimodal encoding across OpenAI-compatible, Anthropic, and Gemini adapters, plus UTF-8 text/code/log file attachment.
+- **Clickable GitHub Repo, Actions & Releases Links (`ProjectWorkspaceActivity.kt`)**: Added **Open on GitHub**, **Copy URL**, **Releases / APKs**, clickable Actions run links, and automatic PM Chat notification with the exact `https://github.com/owner/repo` URL upon binding.
+
 ## 5.1.2 — Full-Repo Audit: Failover Hardening, Global GitHub Hub & Push/Poll Actions, Concurrency & UI Safety
 
 - **LLM Failover (`LlmGateway.kt`)**: Extended `completeWithFailover` to also fail over on `AUTH_FAILED` (HTTP 401/403) and `INVALID_RESPONSE` (e.g. HTTP 404 model mismatch) when another healthy backup provider is configured.

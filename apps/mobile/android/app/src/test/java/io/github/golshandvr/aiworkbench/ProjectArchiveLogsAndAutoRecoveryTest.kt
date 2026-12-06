@@ -18,6 +18,15 @@ import io.github.golshandvr.aiworkbench.autonomy.HttpRequestSpec
 import io.github.golshandvr.aiworkbench.autonomy.HttpTransport
 import io.github.golshandvr.aiworkbench.autonomy.InMemorySecretStore
 import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
+import io.github.golshandvr.aiworkbench.autonomy.AndroidLocalExecutionBackend
+import io.github.golshandvr.aiworkbench.autonomy.AnthropicAdapter
+import io.github.golshandvr.aiworkbench.autonomy.GitHubBindingStore
+import io.github.golshandvr.aiworkbench.autonomy.GitHubRepositoryBinding
+import io.github.golshandvr.aiworkbench.autonomy.GlobalConfigStore
+import io.github.golshandvr.aiworkbench.autonomy.LlmImageAttachment
+import io.github.golshandvr.aiworkbench.autonomy.LocalGitManager
+import io.github.golshandvr.aiworkbench.autonomy.OpenAiCompatibleAdapter
+import io.github.golshandvr.aiworkbench.autonomy.ProjectManagerEngine
 import io.github.golshandvr.aiworkbench.autonomy.LlmMessage
 import io.github.golshandvr.aiworkbench.autonomy.LlmRequest
 import io.github.golshandvr.aiworkbench.autonomy.LlmToolCall
@@ -207,5 +216,69 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         assertEquals("ok", resp.content)
         assertEquals("p3", used.first.id)
         assertEquals(listOf("p1->p2", "p2->p3"), hops)
+    }
+
+    @Test
+    fun multimodalImageAttachmentEncodesAcrossAllThreeAdapters() {
+        val img = LlmImageAttachment("image/jpeg", "YWJjMTIz", "shot.jpg")
+        val req = LlmRequest("p", messages = listOf(LlmMessage("user", "Check this UI", images = listOf(img))))
+
+        val oaiBody = OpenAiCompatibleAdapter().buildRequest(
+            ProviderConnection("p1", "OAI", ApiFormat.OPENAI_COMPATIBLE, "https://api.openai.com/v1"),
+            ModelProfile("m1", "GPT", "p1", "gpt-4o"), "k", req,
+        ).body!!
+        assertTrue(oaiBody.contains("data:image/jpeg;base64,YWJjMTIz"))
+
+        val anthBody = AnthropicAdapter().buildRequest(
+            ProviderConnection("p2", "Anth", ApiFormat.ANTHROPIC, "https://api.anthropic.com/v1"),
+            ModelProfile("m2", "Claude", "p2", "claude-sonnet-4"), "k", req,
+        ).body!!
+        assertTrue(anthBody.contains("\"media_type\":\"image/jpeg\"") && anthBody.contains("\"data\":\"YWJjMTIz\""))
+
+        val gemBody = GeminiAdapter().buildRequest(
+            ProviderConnection("p3", "Gem", ApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta"),
+            ModelProfile("m3", "Gemini", "p3", "gemini-2.5-flash"), "k", req,
+        ).body!!
+        assertTrue(gemBody.contains("\"inlineData\"") && gemBody.contains("\"mimeType\":\"image/jpeg\"") && gemBody.contains("\"data\":\"YWJjMTIz\""))
+    }
+
+    @Test
+    fun projectManagerLiveSnapshotReportsExactTaskCountsNoLocalApkAndGitHubUrl() {
+        val dir = tmp.newFolder("pm_snap")
+        val store = AutonomousProjectStore(dir, "demo")
+        val tasks = (1..18).map { i ->
+            AutonomousTask(
+                id = "T$i",
+                title = "Task $i",
+                description = "d",
+                ownerAgentId = "tpl-developer",
+                status = if (i <= 17) WorkerTaskStatus.ACCEPTED else WorkerTaskStatus.QUEUED,
+            )
+        }
+        val state = store.update { it.copy(tasks = tasks) }
+        val ghStore = GitHubBindingStore(File(dir, "github_binding.json"), "demo")
+        ghStore.update {
+            GitHubRepositoryBinding(
+                projectId = "demo",
+                repositoryId = 999L,
+                owner = "golshandvr-del",
+                repoName = "demo",
+                htmlUrl = "https://github.com/golshandvr-del/demo",
+            )
+        }
+        val cfgStore = GlobalConfigStore(File(dir, "cfg.json"))
+        val backend = AndroidLocalExecutionBackend()
+        val engine = ProjectManagerEngine(
+            projectStore = store,
+            configStore = cfgStore,
+            gateway = LlmGateway(InMemorySecretStore()),
+            backend = backend,
+            gitManager = LocalGitManager(dir, backend),
+            githubBindingStore = ghStore,
+        )
+        val snap = engine.buildLiveStatusSnapshot(state)
+        assertTrue(snap.contains("17/18 ACCEPTED"))
+        assertTrue(snap.contains("https://github.com/golshandvr-del/demo"))
+        assertTrue(snap.contains("NONE (Android phone cannot run local Gradle builds"))
     }
 }

@@ -20,12 +20,19 @@ import java.util.UUID
  * Anthropic, and Gemini API formats, parses SSE streaming where supported, and
  * classifies/retries transient errors without corrupting project state.
  */
+data class LlmImageAttachment(
+    val mimeType: String,
+    val base64Data: String,
+    val displayName: String = "",
+)
+
 data class LlmMessage(
     val role: String, // system | user | assistant | tool
     val content: String,
     val toolCallId: String? = null,
     val toolName: String? = null,
     val toolCalls: List<LlmToolCall> = emptyList(),
+    val images: List<LlmImageAttachment> = emptyList(),
 )
 
 data class LlmToolSpec(
@@ -207,7 +214,18 @@ class OpenAiCompatibleAdapter : ProviderAdapter {
         headers.putAll(provider.customHeaders)
 
         val msgs = req.messages.map { m ->
-            val obj: Obj = linkedMapOf("role" to m.role, "content" to m.content)
+            val contentVal: Any = if (m.images.isNotEmpty() && m.role == "user") {
+                val parts = ArrayList<Any?>()
+                if (m.content.isNotBlank()) parts.add(linkedMapOf("type" to "text", "text" to m.content))
+                for (img in m.images) {
+                    parts.add(linkedMapOf(
+                        "type" to "image_url",
+                        "image_url" to linkedMapOf("url" to "data:${img.mimeType};base64,${img.base64Data}"),
+                    ))
+                }
+                parts
+            } else m.content
+            val obj: Obj = linkedMapOf("role" to m.role, "content" to contentVal)
             if (m.toolCallId != null) obj["tool_call_id"] = m.toolCallId
             if (m.toolName != null) obj["name"] = m.toolName
             if (m.toolCalls.isNotEmpty()) {
@@ -386,7 +404,22 @@ class AnthropicAdapter : ProviderAdapter {
                     }
                     nonSystem.add(linkedMapOf("role" to "assistant", "content" to blocks))
                 }
-                else -> nonSystem.add(linkedMapOf("role" to (if (m.role == "tool") "user" else m.role), "content" to m.content))
+                else -> {
+                    val r = if (m.role == "tool") "user" else m.role
+                    if (m.images.isNotEmpty() && r == "user") {
+                        val blocks = ArrayList<Any?>()
+                        if (m.content.isNotBlank()) blocks.add(linkedMapOf("type" to "text", "text" to m.content))
+                        for (img in m.images) {
+                            blocks.add(linkedMapOf(
+                                "type" to "image",
+                                "source" to linkedMapOf("type" to "base64", "media_type" to img.mimeType, "data" to img.base64Data),
+                            ))
+                        }
+                        nonSystem.add(linkedMapOf("role" to r, "content" to blocks))
+                    } else {
+                        nonSystem.add(linkedMapOf("role" to r, "content" to m.content))
+                    }
+                }
             }
         }
         val payload: Obj = linkedMapOf(
@@ -491,13 +524,19 @@ class GeminiAdapter : ProviderAdapter {
                 }
                 else -> {
                     val role = if (m.role == "assistant") "model" else "user"
-                    val part = linkedMapOf<String, Any?>("text" to m.content)
+                    val newParts = mutableListOf<Any?>()
+                    if (m.content.isNotBlank() || m.images.isEmpty()) newParts.add(linkedMapOf<String, Any?>("text" to m.content))
+                    for (img in m.images) {
+                        newParts.add(linkedMapOf<String, Any?>(
+                            "inlineData" to linkedMapOf("mimeType" to img.mimeType, "data" to img.base64Data),
+                        ))
+                    }
                     val last = contents.lastOrNull()
                     if (last != null && last["role"] == role && last["parts"] is MutableList<*>) {
                         @Suppress("UNCHECKED_CAST")
-                        (last["parts"] as MutableList<Any?>).add(part)
+                        (last["parts"] as MutableList<Any?>).addAll(newParts)
                     } else {
-                        contents.add(linkedMapOf("role" to role, "parts" to mutableListOf<Any?>(part)))
+                        contents.add(linkedMapOf("role" to role, "parts" to newParts))
                     }
                 }
             }
