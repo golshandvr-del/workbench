@@ -28,9 +28,24 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
+import io.github.golshandvr.aiworkbench.autonomy.AutonomousTask
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
 import io.github.golshandvr.aiworkbench.autonomy.CiWorkflowGenerator
+import android.speech.RecognizerIntent
+import io.github.golshandvr.aiworkbench.autonomy.ChaosTestGenerator
+import io.github.golshandvr.aiworkbench.autonomy.CiAutoHealEngine
+import io.github.golshandvr.aiworkbench.autonomy.CrashToPrEngine
+import io.github.golshandvr.aiworkbench.autonomy.DeepSecurityThreatAuditor
+import io.github.golshandvr.aiworkbench.autonomy.DualModelReviewCoordinator
+import io.github.golshandvr.aiworkbench.autonomy.GitHubActionsLogStreamer
+import io.github.golshandvr.aiworkbench.autonomy.LegacyModernizationEngine
+import io.github.golshandvr.aiworkbench.autonomy.MissionReplayEngine
+import io.github.golshandvr.aiworkbench.autonomy.OnDeviceSymbolGraph
+import io.github.golshandvr.aiworkbench.autonomy.OvernightSprintPlanner
 import io.github.golshandvr.aiworkbench.autonomy.ReleaseReadinessAuditor
+import io.github.golshandvr.aiworkbench.autonomy.ReleaseStoreKitGenerator
+import io.github.golshandvr.aiworkbench.autonomy.VoiceCommandRouter
+import io.github.golshandvr.aiworkbench.autonomy.VoiceIntentKind
 import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthAudit
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.ProblemClassifier
@@ -231,6 +246,9 @@ class ProjectWorkspaceActivity : Activity() {
         } else if (requestCode == REQ_ATTACH_CHAT_FILE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             handleChatAttachmentPicked(uri)
+        } else if (requestCode == REQ_VOICE_CMD && resultCode == RESULT_OK) {
+            val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) handleVoiceCommand(spoken)
         }
     }
 
@@ -767,6 +785,12 @@ class ProjectWorkspaceActivity : Activity() {
         }
 
         val supEvents = st.events.filter { it.type == "supervisor" }
+        content.addView(Ui5.card(this).apply {
+            addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, listOf(
+                Ui5.ActionSpec("v6.0 Engineering Suite (20 Tools)", "primary") { openV6EngineeringSuiteDialog() },
+                Ui5.ActionSpec("Voice Command", "secondary") { startVoiceCommand() },
+            )))
+        })
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Supervisor (PM ↔ Workers Bridge)"))
             addView(Ui5.badge(
@@ -1551,6 +1575,163 @@ class ProjectWorkspaceActivity : Activity() {
         Ui5.sheetDialog(this, "Android Visual Test Lab", box, "Close")
     }
 
+    private fun startVoiceCommand() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a command (Persian or English)…")
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_VOICE_CMD)
+        }.onFailure {
+            val voiceIn = Ui5.input(this, "Speech recognizer unavailable — type voice command")
+            Ui5.sheetDialog(this, "Voice Command", voiceIn, "Run", {
+                val txt = voiceIn.text.toString().trim()
+                if (txt.isNotEmpty()) handleVoiceCommand(txt)
+            }, "Cancel")
+        }
+    }
+
+    private fun handleVoiceCommand(transcript: String) {
+        val parsed = VoiceCommandRouter.parse(transcript)
+        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+        when (parsed.kind) {
+            VoiceIntentKind.STATUS_BRIEFING -> {
+                val msg = VoiceCommandRouter.buildSpokenBriefing(store.load(), AutonomyRuntimeHolder.isRunning(projectId))
+                Ui5.sheetDialog(this, "Voice Briefing", Ui5.body(this, msg, color = "text"), "OK")
+            }
+            VoiceIntentKind.START_BUILD -> startAutonomousRun()
+            VoiceIntentKind.STOP_BUILD -> {
+                AutonomyRuntimeHolder.cancelProject(projectId)
+                Toast.makeText(this, "Stopping build…", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            VoiceIntentKind.RUN_AUDIT -> openV6EngineeringSuiteDialog()
+            VoiceIntentKind.OPEN_GITHUB -> openGitHubAndActionsDialog()
+            VoiceIntentKind.CREATE_DEBUG_TASK -> {
+                val st = store.load()
+                val task = AutonomousTask(
+                    id = "T${st.tasks.size + 1}",
+                    title = "Voice Debug: ${parsed.extractedArg.take(48)}",
+                    description = parsed.extractedArg,
+                    ownerAgentId = "tpl-debugger",
+                    status = WorkerTaskStatus.QUEUED,
+                    priority = 95,
+                )
+                store.update { it.copy(tasks = it.tasks + task) }
+                Toast.makeText(this, "Queued ${task.id} for Debugger", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            VoiceIntentKind.SEND_TO_PM -> {
+                chatDraftText = parsed.extractedArg
+                switchToTab("chat")
+            }
+        }
+    }
+
+    private fun openV6EngineeringSuiteDialog() {
+        val store = AutonomyRuntimeHolder.projectStore(this, projectId)
+        val backend = AutonomyRuntimeHolder.localBackend()
+        val git = AutonomyRuntimeHolder.gitManager(this, projectId)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        box.addView(Ui5.caps(this, "CI, Vision & Crash Recovery (#0A, #0B, #1, #2, #4, #19)"))
+        box.addView(Ui5.button(this, "1. CI Auto-Heal from Log Paste / Actions (#0A, #1)") {
+            val logIn = Ui5.input(this, "Paste failing GitHub Actions job log or error output", minLines = 5)
+            Ui5.sheetDialog(this, "CI Log Analyzer & Auto-Heal", logIn, "Create Auto-Heal Task", {
+                val diag = GitHubActionsLogStreamer.analyzeLogText(0L, "ci-job", logIn.text.toString())
+                val task = CiAutoHealEngine.buildAutoHealTask(store.load(), diag)
+                store.update { it.copy(tasks = it.tasks + task) }
+                Toast.makeText(this, "Created ${task.id}: ${task.title}", Toast.LENGTH_LONG).show()
+                render()
+            }, "Cancel")
+        })
+        box.addView(Ui5.button(this, "2. Crash-to-PR Stacktrace Triage (#19)") {
+            val traceIn = Ui5.input(this, "Paste Logcat / Stacktrace or GitHub Issue crash", minLines = 5)
+            Ui5.sheetDialog(this, "Crash-to-PR Engine", traceIn, "Create Regression & Fix Task", {
+                val plan = CrashToPrEngine.triageCrash(store.load(), traceIn.text.toString(), backend.listFiles(store.filesDir))
+                store.update { it.copy(tasks = it.tasks + plan.regressionTask) }
+                Ui5.sheetDialog(this, "Crash Triage Ready", Ui5.markdownView(this, "**Task:** ${plan.regressionTask.id}\n**PR Title:** ${plan.suggestedPrTitle}\n\n${plan.suggestedPrBody}"), "OK")
+                render()
+            }, "Cancel")
+        })
+        box.addView(Ui5.button(this, "3. Visual Diff Timeline (#0B, #2)") {
+            val snaps = AutonomyRuntimeHolder.visualTimelineStore(this, projectId).loadAll()
+            val text = if (snaps.isEmpty()) "No emulator screenshots recorded yet. Run Visual Test Lab in GitHub Actions to capture Midnight/Daylight snapshots."
+            else snaps.takeLast(12).joinToString("\n") { "[${it.verdict}] ${it.screenName} (${it.theme}) @ ${it.commitSha.take(8)} — ${it.visionNotes.take(80)}" }
+            Ui5.sheetDialog(this, "Visual Diff Timeline", Ui5.body(this, text, role = "mono", color = "text"), "Close")
+        })
+
+        box.addView(Ui5.caps(this, "Code Intelligence, Security & Modernization (#5, #8, #13, #14, #15)"))
+        box.addView(Ui5.button(this, "4. On-Device Symbol & Reference Graph (#5)") {
+            val idx = OnDeviceSymbolGraph.indexWorkspace(store.filesDir, backend)
+            Ui5.sheetDialog(this, "Symbol Graph (${idx.definitions.size})", Ui5.markdownView(this, idx.toMarkdown()), "Close")
+        })
+        box.addView(Ui5.button(this, "5. Interactive Mission Replay & Time-Travel (#8)") {
+            val frames = MissionReplayEngine.buildTimeline(store.load(), AutonomyRuntimeHolder.observabilityStore(this, projectId).loadAll())
+            val rBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            for (f in frames.reversed().take(20)) {
+                if (f.rollbackSha.isNotEmpty()) {
+                    rBox.addView(Ui5.button(this, "#${f.step} [ROLLBACK] ${f.summary}") {
+                        MissionReplayEngine.timeTravelRollback(git, f.rollbackSha)
+                        Toast.makeText(this, "Time-traveled workspace to ${f.rollbackSha.take(8)}", Toast.LENGTH_SHORT).show()
+                        render()
+                    })
+                } else {
+                    rBox.addView(Ui5.body(this, "#${f.step} [${f.actor}] ${f.summary}", role = "mono"))
+                }
+            }
+            Ui5.sheetDialog(this, "Mission Replay (${frames.size} steps)", rBox, "Close")
+        })
+        box.addView(Ui5.button(this, "6. Deep Security & STRIDE Threat Audit (#15)") {
+            val report = DeepSecurityThreatAuditor.audit(projectId, store.filesDir, backend)
+            Ui5.sheetDialog(this, "STRIDE Security Audit", Ui5.markdownView(this, report.toMarkdown()), "Close")
+        })
+        box.addView(Ui5.button(this, "7. Legacy Modernization Plan (#14)") {
+            val plan = LegacyModernizationEngine.analyze(store.filesDir, backend)
+            Ui5.sheetDialog(this, "Legacy Modernization", Ui5.markdownView(this, plan.toMarkdown()), "Close")
+        })
+        box.addView(Ui5.button(this, "8. Generate Chaos & Resilience Test Task (#13)") {
+            val task = ChaosTestGenerator.buildChaosTask(store.load(), backend.listFiles(store.filesDir))
+            store.update { it.copy(tasks = it.tasks + task) }
+            Toast.makeText(this, "Queued ${task.id}: ${task.title}", Toast.LENGTH_SHORT).show()
+            render()
+        })
+
+        box.addView(Ui5.caps(this, "Autonomy, Memory & Release Studio (#3, #6, #11, #12, #16, #17)"))
+        box.addView(Ui5.button(this, "9. Dual-Model Adversarial Review Plan (#3)") {
+            val cfg = AutonomyRuntimeHolder.configStore(this).load()
+            val plan = DualModelReviewCoordinator.buildReviewPlan(cfg, authorModelId = cfg.modelProfiles.firstOrNull()?.modelId.orEmpty(), diffs = emptyMap())
+            val msg = if (plan == null) "Configure at least 1 enabled model first."
+            else "Reviewer: ${plan.reviewerProfile.displayName} (${plan.reviewerProvider.name})\nIndependent model: ${plan.independentModelVerified}"
+            Ui5.sheetDialog(this, "Dual-Model Adversarial Review", Ui5.body(this, msg, color = "text"), "Close")
+        })
+        box.addView(Ui5.button(this, "10. Overnight Sprint Policy & Morning Briefing (#11)") {
+            val pStore = AutonomyRuntimeHolder.overnightPolicyStore(this)
+            val pol = pStore.load()
+            val briefing = OvernightSprintPlanner.buildMorningBriefing(store.load(), pol)
+            Ui5.sheetDialog(this, "Overnight Sprint (${if (pol.enabled) "ON" else "OFF"})", Ui5.markdownView(this, briefing), if (pol.enabled) "Disable" else "Enable (Wi-Fi + Charging)", {
+                pStore.save(pol.copy(enabled = !pol.enabled))
+                Toast.makeText(this, "Overnight Sprint updated", Toast.LENGTH_SHORT).show()
+            }, "Close")
+        })
+        box.addView(Ui5.button(this, "11. Cross-Project Engineering Memory (#12)") {
+            val lessons = AutonomyRuntimeHolder.crossProjectMemoryStore(this).loadAll()
+            val md = if (lessons.isEmpty()) "No cross-project lessons saved yet." else lessons.joinToString("\n") { "- **[${it.stack}]** ${it.errorPattern} -> ${it.provenFix} (from `${it.sourceProjectId}`)" }
+            Ui5.sheetDialog(this, "Engineering Memory (${lessons.size})", Ui5.markdownView(this, md), "Close")
+        })
+        box.addView(Ui5.button(this, "12. Autonomous Release & Store Kit Studio (#16)") {
+            val kit = ReleaseStoreKitGenerator.generate(store.load(), store.filesDir, backend, "v1.0.0")
+            backend.writeFile(store.filesDir, "RELEASE_NOTES.md", kit.releaseNotesMd)
+            Ui5.sheetDialog(this, "Release & Store Kit (Saved RELEASE_NOTES.md)", Ui5.markdownView(this, kit.releaseNotesMd), "Close")
+        })
+        box.addView(Ui5.button(this, "13. Declarative Plugin Marketplace (#20)") {
+            startActivity(Intent(this, LibraryActivity::class.java))
+        })
+
+        Ui5.sheetDialog(this, "v6.0 Engineering Suite", box, "Close")
+    }
+
     companion object {
         const val EXTRA_PROJECT_ID = "project_id"
         const val EXTRA_OPEN_GITHUB = "open_github"
@@ -1559,6 +1740,7 @@ class ProjectWorkspaceActivity : Activity() {
         private const val STATE_CHAT_DRAFT = "chat_draft"
         private const val REQ_EXPORT_ZIP = 4301
         private const val REQ_ATTACH_CHAT_FILE = 4302
+        private const val REQ_VOICE_CMD = 4303
         private const val MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 
         private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {

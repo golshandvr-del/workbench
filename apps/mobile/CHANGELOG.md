@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## 6.0.0 — Full Autonomous Engineering Suite (All 20 Evolution Capabilities + Live CI Log Stream & Vision Evaluation)
+
+- **Live CI Log Streaming, CI Auto-Heal Loop & Visual Diff Timeline (`CiLogAndAutoHealEngine.kt`)**: Streams GitHub Actions job logs via REST API, extracts compiler/test errors and suspect files into targeted Debugger auto-heal tasks (#0A, #1), evaluates Emulator screenshots with multimodal Vision models (#0B), and tracks per-commit Midnight/Daylight visual diffs (#2).
+- **Dual-Model Adversarial Review, Screenshot-to-Fix, Dynamic Cost Router & Model A/B Arena (`AdvancedReviewAndRoutingEngine.kt`)**: Enforces independent-model code review (#3), maps UI bug screenshots to layout/Activity files (#4), dynamically routes LOW/MEDIUM/HIGH complexity tasks by cost/budget/reliability (#6), and compares two models side-by-side on the same task (#7).
+- **On-Device Symbol Graph, Mission Replay & Time-Travel, Hybrid Companion Offload & Agent/Skill Packs (`CodeGraphAndReplayEngine.kt`)**: Indexes classes/functions and cross-file usages on-device for token-saving focused context (#5), provides step-by-step Mission Replay with 1-tap Time-Travel commit rollback (#8), bridges local Companion validation offload (#9), and exports/imports shareable Agent & Skill Packs (#10).
+- **Overnight Sprint, Cross-Project Memory, Chaos QA, Legacy Modernization & Deep STRIDE Security (`AutonomousEvolutionEngines.kt`)**: Adds Wi-Fi/charging/budget-gated Overnight Sprint Mode (#11), persistent Cross-Project Engineering Memory (#12), Chaos & Resilience test generator (#13), 3-phase Legacy Modernization analyzer (#14), and STRIDE static security threat auditor (#15).
+- **Release Kit Studio, Parallel Architecture Explorer, Bilingual Voice Commands, Crash-to-PR & Plugin Marketplace (`ReleaseVoiceCrashPluginEngines.kt`)**: Generates bilingual Release/Store Kits with Android permission audits (#16), compares parallel architecture branches (#17), routes Persian & English voice commands with spoken briefings (#18), maps Logcat/Python stacktraces directly to reproducing regression tasks and PR templates (#19), and expands `OptionalModuleManager` into a 5-pack SHA-256-verified Declarative Plugin Marketplace (#20).
+- **Verification**: Added `V6EvolutionSuiteTest` with 20 dedicated proof tests covering every single capability.
+
 ## 5.6.0 — Autonomous Product Evolution Engine: Global Mission Control, Project Cloning & Filters, and 6-Gate Release Readiness Auditor
 
 - **Global Mission Control & Cross-Project Activity Hub (`WorkspaceAnalytics.kt`, `MainActivity.kt`)**: Upgraded the `History` tab into a unified cross-project analytics hub displaying portfolio token usage, estimated USD cost, Supervisor auto-heals, local commits, and a filterable (`All` / `Errors` / `Supervisor` / `Commits`) chronological activity feed that jumps directly into any project.

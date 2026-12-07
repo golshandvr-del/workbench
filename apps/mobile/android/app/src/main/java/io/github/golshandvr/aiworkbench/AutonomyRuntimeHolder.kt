@@ -21,7 +21,10 @@ import io.github.golshandvr.aiworkbench.autonomy.SkillRegistryStore
 import io.github.golshandvr.aiworkbench.autonomy.GitHubBindingStore
 import io.github.golshandvr.aiworkbench.autonomy.OptionalModuleManager
 import io.github.golshandvr.aiworkbench.autonomy.RemoteExecutionStore
+import io.github.golshandvr.aiworkbench.autonomy.CrossProjectMemoryStore
+import io.github.golshandvr.aiworkbench.autonomy.OvernightPolicyStore
 import io.github.golshandvr.aiworkbench.autonomy.VerificationStore
+import io.github.golshandvr.aiworkbench.autonomy.VisualDiffTimelineStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,6 +103,19 @@ object AutonomyRuntimeHolder {
 
     fun githubBindingStore(context: Context, projectId: String): GitHubBindingStore =
         GitHubBindingStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "github_binding.json"), projectId)
+
+    fun crossProjectMemoryStore(context: Context): CrossProjectMemoryStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return CrossProjectMemoryStore(File(dir, "engineering_memory.json"))
+    }
+
+    fun overnightPolicyStore(context: Context): OvernightPolicyStore {
+        val dir = File(context.applicationContext.filesDir, "autonomy").apply { mkdirs() }
+        return OvernightPolicyStore(File(dir, "overnight_sprint.json"))
+    }
+
+    fun visualTimelineStore(context: Context, projectId: String): VisualDiffTimelineStore =
+        VisualDiffTimelineStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "visual_timeline.json"))
 
     fun remoteExecutionStore(context: Context, projectId: String): RemoteExecutionStore =
         RemoteExecutionStore(File(File(projectsRoot(context), projectId).apply { mkdirs() }, "remote_executions.json"))

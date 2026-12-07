@@ -9,7 +9,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Toast
+import io.github.golshandvr.aiworkbench.autonomy.AgentSkillPackManager
 import io.github.golshandvr.aiworkbench.autonomy.AgentTemplate
+import io.github.golshandvr.aiworkbench.autonomy.DeclarativePluginMarketplace
 import io.github.golshandvr.aiworkbench.autonomy.SkillDefinition
 import io.github.golshandvr.aiworkbench.autonomy.SkillSecurityScanner
 import io.github.golshandvr.aiworkbench.autonomy.SkillSecurityStatus
@@ -82,6 +84,39 @@ class LibraryActivity : Activity() {
                 addView(Ui5.divider(this@LibraryActivity))
             }
             addView(Ui5.button(this@LibraryActivity, getString(R.string.library_add_skill), primary = true) { addSkillDialog() })
+        })
+
+        // 3. Shareable Agent & Skill Starter Packs (#10)
+        root.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@LibraryActivity, "Shareable Agent & Skill Packs"))
+            for (pack in AgentSkillPackManager.BUILT_IN_PACKS) {
+                addView(Ui5.button(this@LibraryActivity, "Install ${pack.name} (${pack.agents.size} agent, ${pack.skills.size} skill)") {
+                    AutonomyRuntimeHolder.configStore(this@LibraryActivity).update { cur ->
+                        AgentSkillPackManager.installPackIntoConfig(cur, pack)
+                    }
+                    Toast.makeText(this@LibraryActivity, "Installed ${pack.name}", Toast.LENGTH_SHORT).show()
+                    render()
+                })
+            }
+        })
+
+        // 4. Declarative Plugin & Workflow Marketplace (#20)
+        val modMgr = AutonomyRuntimeHolder.moduleManager(this)
+        root.addView(Ui5.card(this).apply {
+            addView(Ui5.caps(this@LibraryActivity, "Declarative Plugin & Workflow Marketplace (${DeclarativePluginMarketplace.CATALOG.size})"))
+            for (manifest in DeclarativePluginMarketplace.CATALOG) {
+                val installed = modMgr.isInstalledAndEnabled(manifest.moduleId)
+                addView(Ui5.button(this@LibraryActivity, "${if (installed) "[INSTALLED] " else ""}${manifest.displayName}") {
+                    if (installed) {
+                        modMgr.uninstall(manifest.moduleId)
+                        Toast.makeText(this@LibraryActivity, "Uninstalled ${manifest.displayName}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val (_, msg) = modMgr.installOrUpdate(manifest, manifest.packageSha256)
+                        Toast.makeText(this@LibraryActivity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    render()
+                })
+            }
         })
     }
 
