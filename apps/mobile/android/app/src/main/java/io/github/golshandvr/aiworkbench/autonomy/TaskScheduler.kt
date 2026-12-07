@@ -90,6 +90,59 @@ object TaskScheduler {
         return currentTask.revision == expectedRevision
     }
 
+    /**
+     * Detects QUEUED/DRAFT tasks that cannot make progress because a prerequisite is
+     * missing, failed, cancelled, paused, or part of a dependency cycle (including
+     * transitive chains). Returns map of taskId -> human-readable blocker reason.
+     */
+    fun findBlockedByDependencies(tasks: List<AutonomousTask>): Map<String, String> {
+        val byId = tasks.associateBy { it.id }
+        val cycleIds = detectCycles(tasks).toSet()
+        val blocked = LinkedHashMap<String, String>()
+        for (t in tasks) {
+            if (t.status !in setOf(WorkerTaskStatus.QUEUED, WorkerTaskStatus.DRAFT)) continue
+            if (t.id in cycleIds) {
+                blocked[t.id] = "Dependency cycle detected involving ${t.id}"
+                continue
+            }
+            for (depId in t.dependsOn) {
+                val dep = byId[depId]
+                when {
+                    dep == null -> {
+                        blocked[t.id] = "Missing prerequisite task '$depId'"
+                        break
+                    }
+                    dep.status == WorkerTaskStatus.FAILED -> {
+                        blocked[t.id] = "Prerequisite $depId failed"
+                        break
+                    }
+                    dep.status == WorkerTaskStatus.CANCELLED -> {
+                        blocked[t.id] = "Prerequisite $depId was cancelled"
+                        break
+                    }
+                    dep.status == WorkerTaskStatus.PAUSED -> {
+                        blocked[t.id] = "Prerequisite $depId is paused"
+                        break
+                    }
+                }
+            }
+        }
+        // Transitive propagation: if T5 depends on T4 and T4 is blocked, mark T5 blocked too
+        var changed = true
+        while (changed) {
+            changed = false
+            for (t in tasks) {
+                if (t.id in blocked || t.status !in setOf(WorkerTaskStatus.QUEUED, WorkerTaskStatus.DRAFT)) continue
+                val badDep = t.dependsOn.firstOrNull { it in blocked }
+                if (badDep != null) {
+                    blocked[t.id] = "Blocked transitively by $badDep (${blocked[badDep]})"
+                    changed = true
+                }
+            }
+        }
+        return blocked
+    }
+
     /** True if a failed task is eligible for automatic retry under policy and task limits. */
     fun canRetry(task: AutonomousTask, policy: AutonomyPolicy, consecutiveFailures: Int): Boolean {
         if (consecutiveFailures >= policy.circuitBreakerFailures) return false

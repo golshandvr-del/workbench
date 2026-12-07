@@ -10,7 +10,13 @@ import io.github.golshandvr.aiworkbench.autonomy.AutonomyPolicy
 import io.github.golshandvr.aiworkbench.autonomy.PermissionDecision
 import io.github.golshandvr.aiworkbench.autonomy.PermissionEngine
 import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
+import io.github.golshandvr.aiworkbench.autonomy.CiWorkflowGenerator
+import io.github.golshandvr.aiworkbench.autonomy.GlobalAutonomyConfig
+import io.github.golshandvr.aiworkbench.autonomy.ModelTelemetryAggregator
+import io.github.golshandvr.aiworkbench.autonomy.ProjectStack
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
+import io.github.golshandvr.aiworkbench.autonomy.TaskScheduler
+import io.github.golshandvr.aiworkbench.autonomy.UsageRecord
 import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
 import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
@@ -212,9 +218,9 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         val m3 = ModelProfile("m3", "M3", "p3", "model-ok")
 
         val transport = object : HttpTransport {
-            override fun execute(spec: HttpRequestSpec, onLine: ((String) -> Unit)?): HttpResponseData = when {
-                spec.url.contains("p1.example") -> HttpResponseData(403, "Forbidden")
-                spec.url.contains("p2.example") -> HttpResponseData(404, "Model not found")
+            override fun execute(req: HttpRequestSpec, onStreamLine: ((String) -> Unit)?): HttpResponseData = when {
+                req.url.contains("p1.example") -> HttpResponseData(403, "Forbidden")
+                req.url.contains("p2.example") -> HttpResponseData(404, "Model not found")
                 else -> HttpResponseData(200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}")
             }
         }
@@ -415,5 +421,42 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         val s1 = store.update { it.copy(tasks = listOf(AutonomousTask(id = "T1", title = "Done", description = "d", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.ACCEPTED))) }
         val s2 = store.recoverInterruptedTasks()
         assertEquals(s1.stateRevision, s2.stateRevision)
+    }
+
+    @Test
+    fun evolution550DagDeadlockDetectionCiGeneratorAndModelTelemetry() {
+        val t1 = AutonomousTask(id = "T1", title = "Base", description = "d", ownerAgentId = "tpl-dev", status = WorkerTaskStatus.FAILED)
+        val t2 = AutonomousTask(id = "T2", title = "Mid", description = "d", ownerAgentId = "tpl-dev", status = WorkerTaskStatus.QUEUED, dependsOn = listOf("T1"))
+        val t3 = AutonomousTask(id = "T3", title = "Top", description = "d", ownerAgentId = "tpl-dev", status = WorkerTaskStatus.QUEUED, dependsOn = listOf("T2"))
+        val t4 = AutonomousTask(id = "T4", title = "Missing", description = "d", ownerAgentId = "tpl-dev", status = WorkerTaskStatus.QUEUED, dependsOn = listOf("T99"))
+        val blocked = TaskScheduler.findBlockedByDependencies(listOf(t1, t2, t3, t4))
+        assertTrue("T2" in blocked && blocked["T2"]!!.contains("T1"))
+        assertTrue("T3" in blocked && blocked["T3"]!!.contains("T2"))
+        assertTrue("T4" in blocked && blocked["T4"]!!.contains("T99"))
+
+        val gen = CiWorkflowGenerator.generate(listOf("app/build.gradle.kts", "gradlew", "app/src/main/AndroidManifest.xml"), "CalcApp")
+        assertEquals(ProjectStack.ANDROID_GRADLE, gen.stack)
+        assertTrue(gen.yamlContent.contains("assembleDebug") && gen.yamlContent.contains("upload-artifact"))
+        val dir = tmp.newFolder("ci_gen_550")
+        val backend = AndroidLocalExecutionBackend()
+        backend.writeFile(dir, gen.relativePath, gen.yamlContent)
+        val yamlCheck = backend.runCommand(dir, "validate-yaml ${gen.relativePath}")
+        assertTrue(yamlCheck.ok)
+
+        val p1 = ProviderConnection("p1", "Groq", ApiFormat.OPENAI_COMPATIBLE, "https://api.groq.com/openai/v1")
+        val m1 = ModelProfile("m1", "Llama 3.3", "p1", "llama-3.3-70b")
+        val m2 = ModelProfile("m2", "Backup", "p1", "backup-model")
+        val cfg = GlobalAutonomyConfig(providers = listOf(p1), modelProfiles = listOf(m1, m2))
+        val usage = listOf(
+            UsageRecord("u1", "2026-12-06T00:00:00Z", "proj", "T1", "dev", "att", "p1", "m1", 100, 50, 0.001, 400L, true),
+            UsageRecord("u2", "2026-12-06T00:01:00Z", "proj", "T2", "dev", "att", "p1", "m1", 200, 100, 0.002, 600L, true),
+            UsageRecord("u3", "2026-12-06T00:02:00Z", "proj", "T3", "dev", "att", "p1", "m2", 100, 0, 0.0, 1200L, false, "RATE_LIMITED"),
+        )
+        val agg = ModelTelemetryAggregator.aggregate(cfg, usage, emptyList())
+        assertEquals("m1", agg.first().profileId)
+        assertEquals(100, agg.first().successRatePct)
+        assertEquals(500L, agg.first().avgLatencyMs)
+        assertEquals(450L, agg.first().totalTokens)
+        assertEquals(0, agg[1].successRatePct)
     }
 }

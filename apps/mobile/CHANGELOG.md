@@ -1,5 +1,12 @@
 # AI Workbench Mobile — Changelog
 
+## 5.5.0 — Autonomous Product Evolution: DAG Deadlock Recovery, 1-Tap CI Workflow Generator, Live Escalation Card & Model Telemetry
+
+- **DAG Dependency Deadlock Detection & Auto-Unblock (`TaskScheduler.kt`, `ProjectManagerEngine.kt`)**: Added `TaskScheduler.findBlockedByDependencies()` to detect tasks blocked by failed, cancelled, paused, missing, or cyclic prerequisites (including transitive chains). `runAutonomousCycle()` now marks blocked downstream tasks with exact blocker reasons and events instead of silently stalling in `QUEUED`, and 1-tap Retry unblocks the entire chain.
+- **1-Tap Project-Aware GitHub Actions CI Generator (`CiWorkflowGenerator.kt`, `ProjectWorkspaceActivity.kt`)**: Added `CiWorkflowGenerator` to auto-detect Android Gradle, Python, Node/Web, or generic projects from workspace files and generate a valid, least-privilege `.github/workflows/ci.yml` (with JDK 17 + `assembleDebug` + `upload-artifact` for Android APKs), validated via built-in `validate-yaml`, directly inside the GitHub & Remote Execution sheet.
+- **Actionable Human Assistance Card in AI Team (`ProjectWorkspaceActivity.kt`)**: Surfaced pending `HumanAssistanceQueue` escalations from the Execution Supervisor directly at the top of the **AI Team** tab with a 1-tap **Resolve & Resume** workflow.
+- **Live Model Performance & Reliability Leaderboard (`ModelTelemetry.kt`, `ProvidersSettingsActivity.kt`)**: Added `ModelTelemetryAggregator` to aggregate real per-model success rates, average latency, total tokens, estimated cost, and latest probe status across projects and display a ranked performance card in API Settings.
+
 ## 5.4.0 — Comprehensive Full-Codebase Reliability, Concurrency & Security Audit
 
 - **Global Cross-Instance Store Locking (All 12 `autonomy/` Stores)**: Replaced per-instance `private val lock = Any()` with canonical path-keyed `fileLockFor(file)` (`ConcurrentHashMap`) across all 16 JSON stores (`GlobalConfigStore`, `AutonomousProjectStore`, `GitHubBindingStore`, `RemoteExecutionStore`, `AgentObservabilityStore`, `AdrStore`, `MissionStore`, `ProjectIntelligenceStore`, `CapabilityRegistryStore`, `HumanAssistanceQueueStore`, `VerificationStore`, `BenchmarkStore`, `ModelCatalogStore`, `ModelTestStore`, `SkillRegistryStore`, `OptionalModuleManager`), eliminating concurrent read-modify-write lost updates.

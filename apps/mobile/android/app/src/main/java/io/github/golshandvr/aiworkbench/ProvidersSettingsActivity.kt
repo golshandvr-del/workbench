@@ -19,6 +19,7 @@ import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
 import io.github.golshandvr.aiworkbench.autonomy.ConfigDependencyChecker
 import io.github.golshandvr.aiworkbench.autonomy.DiscoveredModel
 import io.github.golshandvr.aiworkbench.autonomy.ModelDiscoveryService
+import io.github.golshandvr.aiworkbench.autonomy.ModelTelemetryAggregator
 import io.github.golshandvr.aiworkbench.autonomy.ModelTestRunner
 import io.github.golshandvr.aiworkbench.autonomy.PricingTier
 import io.github.golshandvr.aiworkbench.autonomy.LlmGateway
@@ -77,7 +78,7 @@ class ProvidersSettingsActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun formatTokens(n: Int): String = when {
+    private fun formatTokens(n: Long): String = when {
         n >= 1_000_000 -> "%.1fM".format(n / 1_000_000.0)
         n >= 1_000 -> "%.1fk".format(n / 1_000.0)
         else -> "$n"
@@ -98,7 +99,7 @@ class ProvidersSettingsActivity : Activity() {
             addView(Ui5.statRow(this@ProvidersSettingsActivity, listOf(
                 "$healthyCount/${cfg.providers.size}" to "HEALTHY APIS",
                 "$reqsToday" to "REQS TODAY",
-                formatTokens(toksToday) to "TOKENS TODAY",
+                formatTokens(toksToday.toLong()) to "TOKENS TODAY",
             )))
             addView(Ui5.button(
                 this@ProvidersSettingsActivity,
@@ -127,6 +128,25 @@ class ProvidersSettingsActivity : Activity() {
             }
         })
 
+        // 0.5 Model Performance & Reliability Leaderboard (aggregated from real UsageRecords + ModelTestStore)
+        if (cfg.modelProfiles.isNotEmpty()) {
+            val allUsage = AutonomyRuntimeHolder.projectsRoot(this).listFiles().orEmpty()
+                .filter { it.isDirectory }
+                .flatMap { dir -> AutonomyRuntimeHolder.projectStore(this, dir.name).load().usage }
+            val testReports = AutonomyRuntimeHolder.modelTestStore(this).loadAll()
+            val stats = ModelTelemetryAggregator.aggregate(cfg, allUsage, testReports)
+            if (stats.any { it.totalCalls > 0 || it.lastTestStatus != "UNTESTED" }) {
+                root.addView(Ui5.card(this).apply {
+                    addView(Ui5.caps(this@ProvidersSettingsActivity, "Model Performance & Reliability"))
+                    for (s in stats.take(6)) {
+                        val rateStr = if (s.successRatePct >= 0) "${s.successRatePct}% ok (${s.totalCalls} calls · ${s.avgLatencyMs}ms)" else "No live calls yet"
+                        val tokStr = "${formatTokens(s.totalTokens)} tok · \$${"%.4f".format(s.totalCostUsd)} · Probe: ${s.lastTestStatus}"
+                        addView(Ui5.body(this@ProvidersSettingsActivity, "• ${s.displayName} (${s.providerName})\n  $rateStr\n  $tokStr", role = "mono", color = "text"))
+                    }
+                })
+            }
+        }
+
         // 1. Provider Connections (sorted by failover priority)
         val sortedProviders = cfg.providers.sortedWith(compareBy<ProviderConnection> { it.priority }.thenBy { it.name })
         root.addView(Ui5.card(this).apply {
@@ -151,7 +171,7 @@ class ProvidersSettingsActivity : Activity() {
 
                 val detailLines = buildString {
                     append(p.baseUrl)
-                    append("\nKey: $hasKey · Today: ${p.quota.requestsToday} req / ${formatTokens(p.quota.tokensToday)} tok")
+                    append("\nKey: $hasKey · Today: ${p.quota.requestsToday} req / ${formatTokens(p.quota.tokensToday.toLong())} tok")
                     if (p.quota.creditsRemainingUsd != null) {
                         append("\nCredits remaining: \$${"%.3f".format(p.quota.creditsRemainingUsd)}")
                     }

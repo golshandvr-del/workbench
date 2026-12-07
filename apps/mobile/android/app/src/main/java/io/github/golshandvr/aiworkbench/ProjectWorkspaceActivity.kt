@@ -29,6 +29,7 @@ import android.widget.ScrollView
 import android.widget.Toast
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
+import io.github.golshandvr.aiworkbench.autonomy.CiWorkflowGenerator
 import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthAudit
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.ProblemClassifier
@@ -745,6 +746,25 @@ class ProjectWorkspaceActivity : Activity() {
             })
         }
 
+        val openAssistance = AutonomyRuntimeHolder.assistanceStore(this, projectId).pending()
+        if (openAssistance.isNotEmpty()) {
+            content.addView(Ui5.card(this).apply {
+                addView(Ui5.badge(this@ProjectWorkspaceActivity, "HUMAN ASSISTANCE NEEDED · ${openAssistance.size}", "err"))
+                for (req in openAssistance.take(3)) {
+                    addView(Ui5.title(this@ProjectWorkspaceActivity, req.title))
+                    addView(Ui5.body(this@ProjectWorkspaceActivity, req.description, color = "text"))
+                    addView(Ui5.buttonRow(this@ProjectWorkspaceActivity, listOf(
+                        Ui5.ActionSpec("Resolve & Resume", "primary") {
+                            AutonomyRuntimeHolder.assistanceStore(this@ProjectWorkspaceActivity, projectId).resolve(req.id, "Resolved from AI Team")
+                            AutonomyRuntimeHolder.engineFor(this@ProjectWorkspaceActivity, projectId).retryFailedTasks()
+                            startAutonomousRun()
+                        },
+                        Ui5.ActionSpec("Details", "secondary") { openAssistanceQueueDialog() },
+                    )))
+                }
+            })
+        }
+
         val supEvents = st.events.filter { it.type == "supervisor" }
         content.addView(Ui5.card(this).apply {
             addView(Ui5.caps(this@ProjectWorkspaceActivity, "Execution Supervisor (PM ↔ Workers Bridge)"))
@@ -1381,6 +1401,18 @@ class ProjectWorkspaceActivity : Activity() {
             })
         }
         box.addView(Ui5.buttonRow(this, tokenActions))
+
+        box.addView(Ui5.button(this, "Generate CI Workflow (.github/workflows/ci.yml)") {
+            runBg("Detecting project stack & generating CI workflow…", "Generated .github/workflows/ci.yml") {
+                val pStore = AutonomyRuntimeHolder.projectStore(this, projectId)
+                val backend = AutonomyRuntimeHolder.localBackend()
+                val files = backend.listFiles(pStore.filesDir)
+                val generated = CiWorkflowGenerator.generate(files, projectId)
+                backend.writeFile(pStore.filesDir, generated.relativePath, generated.yamlContent)
+                val check = backend.runCommand(pStore.filesDir, "validate-yaml ${generated.relativePath}")
+                if (!check.ok) error("Generated YAML validation failed: ${check.stderr}")
+            }
+        })
 
         if (vault.has()) {
             box.addView(Ui5.button(this, if (binding.isBound) "Verify / Re-Sync Repository" else "Create Private GitHub Repo & Bind", primary = !binding.isBound) {

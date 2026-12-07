@@ -390,7 +390,29 @@ class ProjectManagerEngine(
         while (!cancelFlag.get() && guardRounds++ < 40) {
             val st = projectStore.load()
             val batch = TaskScheduler.selectNextBatch(st.tasks, agentMap, st.autonomyPolicy, st.consecutiveFailures)
-            if (batch.isEmpty()) break
+            if (batch.isEmpty()) {
+                val blockedMap = TaskScheduler.findBlockedByDependencies(st.tasks)
+                if (blockedMap.isNotEmpty()) {
+                    val blockEvents = blockedMap.map { (tid, reason) ->
+                        ExecutionEvent(
+                            id = "EVT-${UUID.randomUUID().toString().take(8)}",
+                            projectId = st.projectId,
+                            taskId = tid,
+                            agentId = "project-manager",
+                            type = "blocked",
+                            message = "$tid paused: $reason",
+                        ).also { onEvent?.invoke(it) }
+                    }
+                    projectStore.update { cur ->
+                        val nextTasks = cur.tasks.map { t ->
+                            val reason = blockedMap[t.id]
+                            if (reason != null) t.copy(status = WorkerTaskStatus.PAUSED, lastError = "Blocked: $reason", updatedAt = State.nowUtc()) else t
+                        }
+                        cur.copy(tasks = nextTasks, events = cur.events + blockEvents)
+                    }
+                }
+                break
+            }
 
             // Mark selected tasks as RUNNING with fresh attempt IDs
             val startedTasks = ArrayList<AutonomousTask>()
