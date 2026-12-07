@@ -94,7 +94,7 @@ data class ModelCapabilityProfile(
 }
 
 class CapabilityRegistryStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<ModelCapabilityProfile> = synchronized(lock) {
         if (!file.isFile) return emptyList()
@@ -272,7 +272,7 @@ data class HumanAssistanceRequest(
 }
 
 class HumanAssistanceQueueStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<HumanAssistanceRequest> = synchronized(lock) {
         if (!file.isFile) return emptyList()

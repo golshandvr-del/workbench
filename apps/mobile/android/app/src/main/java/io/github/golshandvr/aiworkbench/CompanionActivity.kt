@@ -206,7 +206,19 @@ class CompanionActivity : Activity() {
             conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            val text = stream?.use { s -> s.readBytes().also { if (it.size > MAX_REPLY) throw IOException("reply too large") } }
+            val text = stream?.use { s ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = s.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_REPLY) throw IOException("reply too large")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
             return code to String(text ?: ByteArray(0), Charsets.UTF_8)
         } finally {
             conn.disconnect()

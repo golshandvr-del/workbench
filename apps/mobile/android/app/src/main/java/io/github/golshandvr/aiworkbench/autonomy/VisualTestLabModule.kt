@@ -85,7 +85,7 @@ data class InstalledModuleRecord(
 }
 
 class OptionalModuleManager(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     companion object {
         const val VISUAL_TEST_LAB_ID = "android-visual-test-lab"

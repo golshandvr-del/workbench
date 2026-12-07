@@ -131,7 +131,7 @@ data class ArchitectureDecisionRecord(
 }
 
 class AdrStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<ArchitectureDecisionRecord> = synchronized(lock) {
         if (!file.isFile) return emptyList()

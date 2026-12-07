@@ -5,7 +5,12 @@ import io.github.golshandvr.aiworkbench.autonomy.AgentMessageType
 import io.github.golshandvr.aiworkbench.autonomy.AgentObservabilityStore
 import io.github.golshandvr.aiworkbench.autonomy.AutonomousProjectStore
 import io.github.golshandvr.aiworkbench.autonomy.AutonomousTask
+import io.github.golshandvr.aiworkbench.autonomy.AutonomyLevel
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyPolicy
+import io.github.golshandvr.aiworkbench.autonomy.PermissionDecision
+import io.github.golshandvr.aiworkbench.autonomy.PermissionEngine
+import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
+import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
 import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
@@ -378,5 +383,37 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         git.checkoutCommit(c1.sha)
         assertFalse(File(git.mainFilesDir, "orphan.txt").exists())
         assertEquals("hello", backend.readFile(git.mainFilesDir, "a.txt"))
+    }
+
+    @Test
+    fun audit540PermissionIntersectionIsoResetAndNoOpRecovery() {
+        val pe = PermissionEngine(AutonomyPolicy(level = AutonomyLevel.AUTONOMOUS))
+        val restrictedAgent = AgentTemplate(
+            id = "tpl-docs", name = "Docs", role = "doc_writer",
+            systemInstructions = "docs", allowedPaths = listOf("docs/"),
+            allowedTools = listOf("write_file"),
+        )
+        val srcTask = AutonomousTask(
+            id = "T1", title = "Edit src", description = "d",
+            ownerAgentId = "tpl-docs", allowedPaths = listOf("src/"),
+            allowedTools = listOf("write_file"),
+        )
+        val decision = pe.evaluateToolCall(restrictedAgent, srcTask, "write_file", targetPath = "src/Main.kt")
+        assertTrue(decision is PermissionDecision.Deny)
+
+        val q = QuotaParser.mergeFromResponse(
+            prev = ProviderQuotaStatus(),
+            httpHeaders = mapOf("anthropic-ratelimit-requests-reset" to "2026-12-06T20:00:00Z"),
+            rawBody = "",
+            statusCode = 429,
+            nowMs = 1_796_580_000_000L,
+        )
+        assertTrue(q.resetAtEpochMs > 1_796_580_000_000L)
+
+        val dir = tmp.newFolder("noop_rec")
+        val store = AutonomousProjectStore(dir, "demo")
+        val s1 = store.update { it.copy(tasks = listOf(AutonomousTask(id = "T1", title = "Done", description = "d", ownerAgentId = "tpl-developer", status = WorkerTaskStatus.ACCEPTED))) }
+        val s2 = store.recoverInterruptedTasks()
+        assertEquals(s1.stateRevision, s2.stateRevision)
     }
 }

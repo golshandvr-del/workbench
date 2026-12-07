@@ -289,7 +289,7 @@ object SkillSecurityScanner {
 }
 
 class SkillRegistryStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<SkillPackageRecord> = synchronized(lock) {
         if (!file.isFile) return emptyList()

@@ -379,14 +379,31 @@ class ProvidersSettingsActivity : Activity() {
     }
 
     private fun deleteProvider(providerId: String) {
-        AutonomyRuntimeHolder.secretVault(this).remove(providerId)
-        AutonomyRuntimeHolder.configStore(this).update { cfg ->
-            cfg.copy(
-                providers = cfg.providers.filterNot { it.id == providerId },
-                modelProfiles = cfg.modelProfiles.filterNot { it.providerId == providerId },
-            )
+        val cfgNow = AutonomyRuntimeHolder.configStore(this).load()
+        val prov = cfgNow.providers.firstOrNull { it.id == providerId } ?: return
+        val impact = ConfigDependencyChecker.checkProviderDeletion(providerId, cfgNow)
+        val note = if (impact.hasActiveDependencies) {
+            "Delete provider '${prov.name}' and its API key?\n\nAffected: ${impact.summary()}."
+        } else {
+            "Delete provider '${prov.name}' and its encrypted API key?"
         }
-        render()
+        Ui5.sheetDialog(this, "Delete Provider", Ui5.body(this, note, color = "text"), "Delete", {
+            AutonomyRuntimeHolder.secretVault(this).remove(providerId)
+            AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                val remainingModels = cfg.modelProfiles.filterNot { it.providerId == providerId }
+                val nextPm = if (remainingModels.any { it.id == cfg.defaultManagerProfileId }) {
+                    cfg.defaultManagerProfileId
+                } else {
+                    remainingModels.firstOrNull { it.enabled }?.id ?: remainingModels.firstOrNull()?.id ?: ""
+                }
+                cfg.copy(
+                    providers = cfg.providers.filterNot { it.id == providerId },
+                    modelProfiles = remainingModels,
+                    defaultManagerProfileId = nextPm,
+                )
+            }
+            render()
+        }, "Cancel")
     }
 
     private fun addModelDialog() {
@@ -429,13 +446,27 @@ class ProvidersSettingsActivity : Activity() {
     }
 
     private fun deleteModel(profileId: String) {
-        AutonomyRuntimeHolder.configStore(this).update { cfg ->
-            cfg.copy(
-                modelProfiles = cfg.modelProfiles.filterNot { it.id == profileId },
-                defaultManagerProfileId = if (cfg.defaultManagerProfileId == profileId) "" else cfg.defaultManagerProfileId,
-            )
+        val cfgNow = AutonomyRuntimeHolder.configStore(this).load()
+        val model = cfgNow.modelProfiles.firstOrNull { it.id == profileId } ?: return
+        val impact = ConfigDependencyChecker.checkModelDeletion(profileId, cfgNow)
+        val note = if (impact.hasActiveDependencies) {
+            "Delete model '${model.displayName}'?\n\nAffected: ${impact.summary()}."
+        } else {
+            "Delete model profile '${model.displayName}'?"
         }
-        render()
+        Ui5.sheetDialog(this, "Delete Model", Ui5.body(this, note, color = "text"), "Delete", {
+            AutonomyRuntimeHolder.configStore(this).update { cfg ->
+                val remaining = cfg.modelProfiles.filterNot { it.id == profileId }
+                val nextPm = if (cfg.defaultManagerProfileId == profileId) {
+                    remaining.firstOrNull { it.enabled }?.id ?: remaining.firstOrNull()?.id ?: ""
+                } else cfg.defaultManagerProfileId
+                cfg.copy(
+                    modelProfiles = remaining,
+                    defaultManagerProfileId = nextPm,
+                )
+            }
+            render()
+        }, "Cancel")
     }
 
     private fun editProviderDialog(existing: ProviderConnection) {

@@ -1,5 +1,14 @@
 # AI Workbench Mobile — Changelog
 
+## 5.4.0 — Comprehensive Full-Codebase Reliability, Concurrency & Security Audit
+
+- **Global Cross-Instance Store Locking (All 12 `autonomy/` Stores)**: Replaced per-instance `private val lock = Any()` with canonical path-keyed `fileLockFor(file)` (`ConcurrentHashMap`) across all 16 JSON stores (`GlobalConfigStore`, `AutonomousProjectStore`, `GitHubBindingStore`, `RemoteExecutionStore`, `AgentObservabilityStore`, `AdrStore`, `MissionStore`, `ProjectIntelligenceStore`, `CapabilityRegistryStore`, `HumanAssistanceQueueStore`, `VerificationStore`, `BenchmarkStore`, `ModelCatalogStore`, `ModelTestStore`, `SkillRegistryStore`, `OptionalModuleManager`), eliminating concurrent read-modify-write lost updates.
+- **Live Run Protection on Rotation / Reopen (`ProjectWorkspaceActivity.kt`, `WorkspaceRegistry.kt`)**: Guarded `recoverInterruptedTasks()` with `!AutonomyRuntimeHolder.isRunning(projectId)` so rotating the screen or tapping a notification during a live build never flips active `RUNNING` tasks to `PAUSED`, and made `recoverInterruptedTasks()` a zero-write no-op when no tasks are interrupted.
+- **Thread-Safe Keystore Master Key Initialization (`AndroidSecretVault.kt`, `TokenVault.kt`)**: Synchronized `masterKey()` / `key()` generation so concurrent first-run threads never race to regenerate AES-256-GCM Keystore keys.
+- **Camera2 QR Scanner Stability (`ScanActivity.kt`)**: Fixed an infinite permission-request loop in `onResume()` when Camera permission is denied, and closed `CameraDevice` immediately in `onOpened()` if the user navigated away while the camera was opening.
+- **Security & Quota Hardening (`PermissionEngine.kt`, `QuotaManager.kt`, `CompanionActivity.kt`)**: Enforced strict agent `allowedPaths` intersection (denying disjoint writes instead of bypassing agent boundaries), added ISO-8601 UTC timestamp parsing for Anthropic `anthropic-ratelimit-requests-reset` headers, and bounded `CompanionActivity.httpPost` stream reads to 4 MB.
+- **UI Deletion & Lifecycle Safety (`ProvidersSettingsActivity.kt`, `StandaloneActivity.kt`)**: Added dependency-aware confirmation dialogs before deleting Providers or Model Profiles, cleanly reassigned `defaultManagerProfileId` on deletion, and guarded `StandaloneActivity` background UI callbacks against destroyed activities.
+
 ## 5.3.2 — Deep Runtime & Security Audit: Race-Free Foreground Service, Watchdog Reset, Pipe Deadlock & Zip-Bomb Protection
 
 - **Race-Free Foreground Service (`AutonomyForegroundService.kt`, `AutonomyRuntimeHolder.kt`)**: Added atomic `tryBeginRun(projectId)` so rapid double-taps cannot enqueue duplicate runs of the same project, and guarded `ACTION_STOP` so stopping one project never terminates the foreground service while another project is still active.

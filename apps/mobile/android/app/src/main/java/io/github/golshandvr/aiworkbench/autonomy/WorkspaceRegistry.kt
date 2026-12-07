@@ -5,6 +5,7 @@ import io.github.golshandvr.aiworkbench.core.State
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Durable local persistence for global autonomy settings (providers, model profiles,
@@ -12,7 +13,7 @@ import java.util.UUID
  * crash/restart recovery and structured Markdown project artifacts (ADR-010).
  */
 class GlobalConfigStore(private val configFile: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(configFile)
 
     fun load(): GlobalAutonomyConfig = synchronized(lock) {
         if (!configFile.isFile) {
@@ -144,7 +145,7 @@ class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
         const val MAX_EVENTS = 300
         const val MAX_USAGE_RECORDS = 500
     }
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(stateFile)
     val stateFile: File get() = File(projectRoot, "autonomy_state.json")
     val filesDir: File get() = File(projectRoot, "files").apply { mkdirs() }
 
@@ -180,7 +181,18 @@ class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
      * when the Android process died is safely transitioned to PAUSED (or CANCELLED)
      * with a durable recovery event so nothing is silently stuck.
      */
-    fun recoverInterruptedTasks(): ProjectAutonomousState = update { st ->
+    fun recoverInterruptedTasks(): ProjectAutonomousState {
+        val current = load()
+        val hasInterrupted = current.tasks.any {
+            it.status in setOf(
+                WorkerTaskStatus.STARTING,
+                WorkerTaskStatus.RUNNING,
+                WorkerTaskStatus.PAUSING,
+                WorkerTaskStatus.CANCELLING,
+            )
+        }
+        if (!hasInterrupted) return current
+        return update { st ->
         val recoveredEvents = ArrayList(st.events)
         val updatedTasks = st.tasks.map { task ->
             when (task.status) {
@@ -203,6 +215,7 @@ class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
             }
         }
         st.copy(tasks = updatedTasks, events = recoveredEvents)
+        }
     }
 
     /** Writes structured Markdown project artifacts into `<projectRoot>/files/`. */
@@ -260,6 +273,13 @@ class AutonomousProjectStore(val projectRoot: File, val projectId: String) {
             backend.writeFile(filesDir, "CHANGELOG.md", cl)
         }
     }
+}
+
+private val FILE_LOCKS = ConcurrentHashMap<String, Any>()
+
+internal fun fileLockFor(file: File): Any {
+    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+    return FILE_LOCKS.computeIfAbsent(key) { Any() }
 }
 
 internal fun atomicWrite(dest: File, content: String) {

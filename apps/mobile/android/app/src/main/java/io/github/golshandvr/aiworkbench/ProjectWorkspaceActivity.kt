@@ -109,7 +109,9 @@ class ProjectWorkspaceActivity : Activity() {
         chatDraftText = savedInstanceState?.getString(STATE_CHAT_DRAFT).orEmpty()
         title = projectId
 
-        AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
+        if (!AutonomyRuntimeHolder.isRunning(projectId)) {
+            AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
+        }
 
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -394,7 +396,9 @@ class ProjectWorkspaceActivity : Activity() {
             }
             RecoveryActionId.RESUME_INTERRUPTED_TASKS -> {
                 AutonomyRuntimeHolder.clearLastProblem(projectId)
-                AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
+                if (!AutonomyRuntimeHolder.isRunning(projectId)) {
+                    AutonomyRuntimeHolder.projectStore(this, projectId).recoverInterruptedTasks()
+                }
                 AutonomyRuntimeHolder.engineFor(this, projectId).retryFailedTasks()
                 startAutonomousRun()
             }

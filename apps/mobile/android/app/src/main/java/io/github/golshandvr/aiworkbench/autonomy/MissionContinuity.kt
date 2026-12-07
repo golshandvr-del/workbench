@@ -110,7 +110,7 @@ data class MissionState(
 }
 
 class MissionStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<MissionState> = synchronized(lock) {
         if (!file.isFile) return emptyList()
@@ -346,7 +346,7 @@ data class VerificationRecord(
 }
 
 class VerificationStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<VerificationRecord> = synchronized(lock) {
         if (!file.isFile) return emptyList()

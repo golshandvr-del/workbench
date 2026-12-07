@@ -57,8 +57,11 @@ class PermissionEngine(
                 return PermissionDecision.Deny("Blocked unsafe or outside-workspace path: '$rawPath'")
             }
             if (toolName in mutatingFileTools) {
-                val effectiveAllowed = intersectPaths(agent.allowedPaths, (task.allowedPaths + task.requiredFiles).distinct())
-                if (!Diagnose.inScope(safe, effectiveAllowed)) {
+                val taskPaths = (task.allowedPaths + task.requiredFiles).distinct()
+                val effectiveAllowed = intersectPaths(agent.allowedPaths, taskPaths)
+                val bothRestricted = agent.allowedPaths.isNotEmpty() && "*" !in agent.allowedPaths &&
+                    taskPaths.isNotEmpty() && "*" !in taskPaths
+                if ((bothRestricted && effectiveAllowed.isEmpty()) || !Diagnose.inScope(safe, effectiveAllowed)) {
                     return PermissionDecision.Deny("Path '$safe' is outside allowed write scope (${effectiveAllowed.joinToString(", ")})")
                 }
             }
@@ -112,7 +115,8 @@ class PermissionEngine(
     private fun intersectPaths(agentPaths: List<String>, taskPaths: List<String>): List<String> {
         if (agentPaths.isEmpty() || "*" in agentPaths) return taskPaths
         if (taskPaths.isEmpty() || "*" in taskPaths) return agentPaths
-        val common = taskPaths.filter { tp -> Diagnose.inScope(tp.trimEnd('/', '*'), agentPaths) }
-        return common.ifEmpty { taskPaths }
+        val fromTask = taskPaths.filter { tp -> Diagnose.inScope(tp.trimEnd('/', '*'), agentPaths) }
+        val fromAgent = agentPaths.filter { ap -> Diagnose.inScope(ap.trimEnd('/', '*'), taskPaths) }
+        return (fromTask + fromAgent).distinct()
     }
 }

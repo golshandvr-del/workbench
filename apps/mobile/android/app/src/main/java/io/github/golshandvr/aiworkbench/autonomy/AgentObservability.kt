@@ -102,7 +102,7 @@ data class AgentMessage(
 }
 
 class AgentObservabilityStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     companion object {
         const val MAX_MESSAGES = 500

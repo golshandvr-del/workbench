@@ -21,9 +21,9 @@ import javax.crypto.spec.GCMParameterSpec
 class AndroidSecretVault(context: Context) : SecretStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun masterKey(): SecretKey {
+    private fun masterKey(): SecretKey = synchronized(KEY_LOCK) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return@synchronized it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(
@@ -35,7 +35,7 @@ class AndroidSecretVault(context: Context) : SecretStore {
                 .setKeySize(256)
                 .build(),
         )
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     override fun put(secretId: String, secretValue: String) {
@@ -78,6 +78,7 @@ class AndroidSecretVault(context: Context) : SecretStore {
     }
 
     companion object {
+        private val KEY_LOCK = Any()
         private const val PREFS_NAME = "aiwb_provider_secrets"
         private const val KEY_ALIAS = "aiwb-provider-master-v1"
         private const val PREF_PREFIX = "k_"

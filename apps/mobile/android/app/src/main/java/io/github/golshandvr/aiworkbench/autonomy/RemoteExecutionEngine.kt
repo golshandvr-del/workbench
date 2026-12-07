@@ -403,7 +403,7 @@ object ArtifactIntegrityValidator {
 }
 
 class RemoteExecutionStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<RemoteExecutionRun> = synchronized(lock) {
         if (!file.isFile) return emptyList()

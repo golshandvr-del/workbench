@@ -317,7 +317,7 @@ class AnthropicDiscoveryAdapter : ProviderDiscoveryAdapter {
 }
 
 class ModelCatalogStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<DiscoveredModel> = synchronized(lock) {
         if (!file.isFile) return emptyList()
@@ -525,7 +525,7 @@ data class ModelTestReport(
 }
 
 class ModelTestStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<ModelTestReport> = synchronized(lock) {
         if (!file.isFile) return emptyList()

@@ -18,14 +18,14 @@ import javax.crypto.spec.GCMParameterSpec
 class TokenVault(context: Context) {
     private val prefs = context.getSharedPreferences("aiwb_github", Context.MODE_PRIVATE)
 
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(KEY_LOCK) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return@synchronized it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256).build())
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     fun has(): Boolean = !load().isNullOrBlank()
@@ -52,6 +52,7 @@ class TokenVault(context: Context) {
     fun clear() = prefs.edit().remove(PREF).apply()
 
     companion object {
+        private val KEY_LOCK = Any()
         private const val ALIAS = "aiwb-github-token"
         private const val PREF = "token_v1"
         private const val TRANSFORM = "AES/GCM/NoPadding"

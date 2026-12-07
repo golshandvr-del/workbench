@@ -289,7 +289,7 @@ object GitHubPkceHelper {
 }
 
 class GitHubBindingStore(private val file: File, private val projectId: String) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun load(): GitHubRepositoryBinding = synchronized(lock) {
         if (!file.isFile) return GitHubRepositoryBinding(projectId = projectId)

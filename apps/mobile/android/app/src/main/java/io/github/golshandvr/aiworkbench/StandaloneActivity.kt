@@ -225,7 +225,7 @@ class StandaloneActivity : Activity() {
                     val msg = try { guide(p).perform(s.key, a.id, inp).message } catch (e: Exception) {
                         getString(R.string.standalone_error, e.message ?: e.javaClass.simpleName)
                     }
-                    runOnUiThread { render(msg) }
+                    runOnUiThread { if (!isFinishing && !isDestroyed) render(msg) }
                 }.start()
             }.setNegativeButton(android.R.string.cancel, null).show()
     }

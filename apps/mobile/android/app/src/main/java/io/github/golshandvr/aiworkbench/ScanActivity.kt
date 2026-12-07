@@ -34,6 +34,8 @@ class ScanActivity : Activity() {
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private val done = AtomicBoolean(false)
+    private var permissionRequested = false
+    @Volatile private var active = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,7 +46,14 @@ class ScanActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (checkSelfPermissionCompat()) start() else requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+        if (checkSelfPermissionCompat()) {
+            start()
+        } else if (!permissionRequested) {
+            permissionRequested = true
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+        } else {
+            hint.setText(R.string.scan_no_permission)
+        }
     }
 
     override fun onPause() {
@@ -62,6 +71,7 @@ class ScanActivity : Activity() {
     }
 
     private fun start() {
+        active = true
         val t = HandlerThread("aiwb-scan").also { it.start() }
         thread = t
         handler = Handler(t.looper)
@@ -105,8 +115,12 @@ class ScanActivity : Activity() {
         try {
             mgr.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(cd: CameraDevice) {
+                    if (!active || isFinishing || isDestroyed) {
+                        cd.close()
+                        return
+                    }
                     camera = cd
-                    val tex = preview.surfaceTexture ?: return
+                    val tex = preview.surfaceTexture ?: run { cd.close(); camera = null; return }
                     tex.setDefaultBufferSize(WIDTH, HEIGHT)
                     val surfaces = listOf(Surface(tex), r.surface)
                     @Suppress("DEPRECATION")
@@ -135,6 +149,7 @@ class ScanActivity : Activity() {
     private fun fail() = runOnUiThread { hint.setText(R.string.scan_no_camera) }
 
     private fun stop() {
+        active = false
         try { session?.close() } catch (_: Exception) {}
         try { camera?.close() } catch (_: Exception) {}
         try { reader?.close() } catch (_: Exception) {}

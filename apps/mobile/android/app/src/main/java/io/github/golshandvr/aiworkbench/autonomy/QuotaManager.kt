@@ -237,6 +237,16 @@ object QuotaParser {
                 else -> nowMs + num * 1000L // Retry-After seconds
             }
         }
+        // Parse ISO-8601 UTC timestamps (e.g. Anthropic 'anthropic-ratelimit-requests-reset': 2026-12-06T18:30:00Z)
+        if (s.contains("T") && (s.endsWith("Z") || s.endsWith("z"))) {
+            val cleanIso = s.replace(Regex("\\.\\d+(?=[Zz]$)"), "").uppercase()
+            val parsed = runCatching {
+                java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+                    .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+                    .parse(cleanIso)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
         // Parse compact durations like "12s", "5m30s", "2h"
         var addMs = 0L
         Regex("""(\d+)(ms|s|m|h)""").findAll(s.lowercase()).forEach { m ->

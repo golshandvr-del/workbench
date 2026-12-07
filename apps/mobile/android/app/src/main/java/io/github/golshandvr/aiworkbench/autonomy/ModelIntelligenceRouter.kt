@@ -108,7 +108,7 @@ data class BenchmarkResult(
 }
 
 class BenchmarkStore(private val file: File) {
-    private val lock = Any()
+    private val lock: Any get() = fileLockFor(file)
 
     fun loadAll(): List<BenchmarkResult> = synchronized(lock) {
         if (!file.isFile) return emptyList()
