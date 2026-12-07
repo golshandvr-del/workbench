@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -93,7 +95,7 @@ class OptionalModuleManager(private val file: File) {
         fun builtInVisualTestLabManifest(version: String = "1.0.0"): WorkbenchModuleManifest {
             val canonicalPayload = "$VISUAL_TEST_LAB_ID:$version:visual-test-android.yml:declarative"
             val hash = MessageDigest.getInstance("SHA-256").digest(canonicalPayload.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
+                .joinToString("") { String.format(Locale.US, "%02x", it) }
             return WorkbenchModuleManifest(
                 moduleId = VISUAL_TEST_LAB_ID,
                 displayName = "Android Visual Test Lab",

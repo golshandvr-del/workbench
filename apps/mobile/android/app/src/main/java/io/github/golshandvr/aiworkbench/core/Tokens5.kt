@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * Design tokens of the "Mission Map" look on the phone (roadmap 6.0.0 / mobile 3.0.0).
  *
@@ -142,7 +144,7 @@ object Tokens5 {
     fun color(name: String?, role: String): Int = palette(name).getValue(role)
 
     /** `#rrggbb` text of an ARGB colour (used by tests and the JSON parity check). */
-    fun hex(c: Int): String = "#%06x".format(c and 0xFFFFFF)
+    fun hex(c: Int): String = String.format(Locale.US, "#%06x", c and 0xFFFFFF)
 
     /** Linear blend of two colours (t = 0 → a, 1 → b); hover and fades. */
     fun mix(a: Int, b: Int, t: Float): Int {

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -33,7 +35,7 @@ enum class AgentMessageType(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): AgentMessageType = entries.firstOrNull { it.wire == raw.lowercase() } ?: TASK_UPDATE
+        fun parse(raw: String): AgentMessageType = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: TASK_UPDATE
     }
 }
 
@@ -147,14 +149,14 @@ class AgentObservabilityStore(private val file: File) {
         type: AgentMessageType? = null,
         searchText: String = "",
     ): List<AgentMessage> {
-        val q = searchText.trim().lowercase()
+        val q = searchText.trim().lowercase(Locale.US)
         return loadAll().filter { m ->
             (missionId.isNullOrBlank() || m.missionId == missionId) &&
                 (agentId.isNullOrBlank() || m.senderAgentId == agentId || m.receiverAgentId == agentId) &&
                 (modelId.isNullOrBlank() || m.modelId == modelId) &&
                 (taskId.isNullOrBlank() || m.taskId == taskId) &&
                 (type == null || m.messageType == type) &&
-                (q.isEmpty() || m.payload.lowercase().contains(q) || m.senderAgentId.lowercase().contains(q) || m.receiverAgentId.lowercase().contains(q))
+                (q.isEmpty() || m.payload.lowercase(Locale.US).contains(q) || m.senderAgentId.lowercase(Locale.US).contains(q) || m.receiverAgentId.lowercase(Locale.US).contains(q))
         }
     }
 

@@ -91,7 +91,7 @@ object ReleaseReadinessAuditor {
                 weight = 20,
                 detail = when {
                     files.isEmpty() -> "Workspace has no files yet."
-                    syntaxOk -> syntaxRes!!.stdout.ifBlank { "All ${files.size} file(s) passed syntax check." }
+                    syntaxOk -> syntaxRes?.stdout.orEmpty().ifBlank { "All ${files.size} file(s) passed syntax check." }
                     else -> syntaxRes?.stderr?.take(180).orEmpty().ifBlank { "Syntax check reported issues." }
                 },
                 isBlocker = files.isNotEmpty() && !syntaxOk,
@@ -126,7 +126,8 @@ object ReleaseReadinessAuditor {
 
         // 4. CI Workflow presence & YAML validity (15 pts)
         val workflows = files.filter { it.startsWith(".github/workflows/") && (it.endsWith(".yml") || it.endsWith(".yaml")) }
-        val ciValid = workflows.isNotEmpty() && backend.runCommand(filesDir, "validate-yaml ${workflows.first()}").ok
+        val failedWorkflows = workflows.filter { wf -> !backend.runCommand(filesDir, "validate-yaml $wf").ok }
+        val ciValid = workflows.isNotEmpty() && failedWorkflows.isEmpty()
         checks.add(
             ReadinessCheck(
                 id = "ci",
@@ -135,8 +136,8 @@ object ReleaseReadinessAuditor {
                 weight = 15,
                 detail = when {
                     workflows.isEmpty() -> "No .github/workflows/*.yml found — tap 'Generate CI Workflow' in GitHub sheet."
-                    ciValid -> "Verified ${workflows.joinToString(", ")} with validate-yaml."
-                    else -> "Workflow YAML failed validation: ${workflows.first()}."
+                    ciValid -> "Verified all ${workflows.size} workflow(s) (${workflows.joinToString(", ")}) with validate-yaml."
+                    else -> "Workflow YAML failed validation: ${failedWorkflows.joinToString(", ")}."
                 },
             ),
         )
@@ -154,14 +155,15 @@ object ReleaseReadinessAuditor {
         )
 
         // 6. GitHub remote binding (5 pts)
-        val bound = githubBinding != null && githubBinding.isBound
+        val activeBinding = githubBinding?.takeIf { it.isBound }
+        val bound = activeBinding != null
         checks.add(
             ReadinessCheck(
                 id = "github",
                 title = "GitHub Repository Binding",
                 passed = bound,
                 weight = 5,
-                detail = if (bound) "Bound to ${githubBinding!!.fullName} (${githubBinding.activeBranch})." else "Local-only project (not yet bound to GitHub).",
+                detail = if (activeBinding != null) "Bound to ${activeBinding.fullName} (${activeBinding.activeBranch})." else "Local-only project (not yet bound to GitHub).",
             ),
         )
 

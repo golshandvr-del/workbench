@@ -115,7 +115,7 @@ object Normalize {
             val line = lines[i]
             val probe = LEAD_EMPH.replace(line, "")
             val t = probe.trimStart()
-            if (STRUCTURAL.containsMatchIn(probe) && STRUCTURAL.find(probe)!!.range.first == 0 ||
+            if (STRUCTURAL.find(probe)?.range?.first == 0 ||
                 ("AIWB" in probe && (t.startsWith("<<<") || t.startsWith("&lt;") || t.startsWith("\\<")))) {
                 val fixed = fixMarkerLine(line)
                 if (fixed != line) { lines[i] = fixed; n++ }
@@ -191,8 +191,8 @@ object Normalize {
     fun jsonBody(s: String): Triple<String, String, String> {
         val m = Regex("(?ims)^\\s*(`{3,}|~{3,})\\s*json[^\\n]*\\n(.*?)(?:^\\s*\\1\\s*$|\\z)").find(s)
         if (m != null) {
-            val g = m.groups[2]!!
-            return Triple(s.substring(0, g.range.first), g.value, s.substring(g.range.last + 1))
+            val g = m.groups[2]
+            if (g != null) return Triple(s.substring(0, g.range.first), g.value, s.substring(g.range.last + 1))
         }
         val a = s.indexOf('{')
         if (a < 0) return Triple(s, "", "")

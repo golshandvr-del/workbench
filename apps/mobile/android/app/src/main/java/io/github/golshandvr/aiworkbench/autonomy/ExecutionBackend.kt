@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Files
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.ModelError
@@ -252,7 +254,7 @@ class AndroidLocalExecutionBackend(
             return CommandResult(command, 130, "", "Cancelled before start", cancelled = true, durationMs = 0)
         }
         val parts = trimmed.split(Regex("\\s+"))
-        val head = parts[0].lowercase()
+        val head = parts[0].lowercase(Locale.US)
         val args = parts.drop(1)
 
         // Built-in deterministic Android-safe validators (always work on every phone)
@@ -309,7 +311,7 @@ class AndroidLocalExecutionBackend(
             if (!file.isFile) { errors.add("$rel: file does not exist"); continue }
             val text = file.readText(Charsets.UTF_8)
             checked++
-            when (file.extension.lowercase()) {
+            when (file.extension.lowercase(Locale.US)) {
                 "json" -> try { Json.parseObj(text) } catch (_: Exception) {
                     try { JSONArray(text) } catch (e: Exception) { errors.add("$rel: invalid JSON (${e.message})") }
                 }
@@ -546,5 +548,5 @@ class AndroidLocalExecutionBackend(
     }
 
     private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { String.format(Locale.US, "%02x", it) }
 }

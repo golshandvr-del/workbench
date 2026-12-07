@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import java.io.File
 
 /**
@@ -64,7 +66,7 @@ object ScreenshotToFixEngine {
         developerAgentId: String = "tpl-developer",
     ): AutonomousTask {
         val uiCandidates = workspaceFiles.filter { f ->
-            val l = f.lowercase()
+            val l = f.lowercase(Locale.US)
             l.endsWith(".xml") || l.contains("activity") || l.contains("fragment") ||
                 l.contains("view") || l.contains("ui") || l.endsWith(".css") || l.endsWith(".html")
         }.take(12)
@@ -101,7 +103,7 @@ data class DynamicRoutingSelection(
 
 object DynamicCostRouter {
     fun estimateComplexity(task: AutonomousTask, agentRole: String): TaskComplexityTier {
-        val text = "${task.title} ${task.description}".lowercase()
+        val text = "${task.title} ${task.description}".lowercase(Locale.US)
         return when {
             task.attemptCount >= 2 || agentRole in setOf("architect", "debugger") ||
                 text.contains("architect") || text.contains("security") || text.contains("concurrency") ||
@@ -181,7 +183,7 @@ data class ArenaComparisonReport(
         appendLine("| Changed Files | ${candidateA.changedFileCount} | ${candidateB.changedFileCount} |")
         appendLine("| Latency | ${candidateA.latencyMs}ms | ${candidateB.latencyMs}ms |")
         appendLine("| Tokens | ${candidateA.totalTokens} | ${candidateB.totalTokens} |")
-        appendLine("| Est. Cost | \$${"%.4f".format(candidateA.estimatedCostUsd)} | \$${"%.4f".format(candidateB.estimatedCostUsd)} |")
+        appendLine("| Est. Cost | \$${String.format(Locale.US, "%.4f", candidateA.estimatedCostUsd)} | \$${String.format(Locale.US, "%.4f", candidateB.estimatedCostUsd)} |")
         appendLine()
         appendLine("**Recommended Winner:** `$winnerProfileId` — $rationale")
     }.trimEnd()

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -18,7 +20,7 @@ enum class AssignmentPolicyMode(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): AssignmentPolicyMode = entries.firstOrNull { it.wire == raw.lowercase() } ?: AUTO
+        fun parse(raw: String): AssignmentPolicyMode = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: AUTO
     }
 }
 
@@ -137,7 +139,7 @@ class BenchmarkStore(private val file: File) {
 object ModelIntelligenceRouter {
 
     fun classifyTask(task: AutonomousTask, agentRole: String): TaskClassification {
-        val text = "${task.title} ${task.description}".lowercase()
+        val text = "${task.title} ${task.description}".lowercase(Locale.US)
         val category = when {
             agentRole == "architect" || text.contains("architect") || text.contains("adr") -> "architecture"
             agentRole == "debugger" || text.contains("fix") || text.contains("bug") || text.contains("crash") -> "debugging"
@@ -264,15 +266,15 @@ object ModelIntelligenceRouter {
             val realScore = if (catReal != null && catReal.attempted >= 2) catReal.completionRate else null
             val perfScore = when {
                 benchScore != null && realScore != null -> {
-                    ev.add("Benchmark=${"%.2f".format(benchScore)} & Real=${"%.0f".format(realScore * 100)}%")
+                    ev.add("Benchmark=${String.format(Locale.US, "%.2f", benchScore)} & Real=${String.format(Locale.US, "%.0f", realScore * 100)}%")
                     0.5 * benchScore + 0.5 * realScore
                 }
                 benchScore != null -> {
-                    ev.add("Benchmark=${"%.2f".format(benchScore)}")
+                    ev.add("Benchmark=${String.format(Locale.US, "%.2f", benchScore)}")
                     benchScore * 0.85 // slight discount when only benchmark exists
                 }
                 realScore != null -> {
-                    ev.add("Real success=${"%.0f".format(realScore * 100)}% (${catReal!!.attempted} runs)")
+                    ev.add("Real success=${String.format(Locale.US, "%.0f", realScore * 100)}% (${catReal?.attempted ?: 0} runs)")
                     realScore
                 }
                 else -> {

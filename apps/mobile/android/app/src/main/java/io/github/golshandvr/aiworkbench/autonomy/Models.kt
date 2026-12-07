@@ -476,6 +476,8 @@ data class AutonomousTask(
     val finishedAt: String = "",
     val createdAt: String = State.nowUtc(),
     val updatedAt: String = State.nowUtc(),
+    val errorHistory: List<String> = emptyList(),
+    val pmReplanCount: Int = 0,
 ) {
     fun toMap(): Obj = linkedMapOf(
         "id" to id,
@@ -507,6 +509,8 @@ data class AutonomousTask(
         "finished_at" to finishedAt,
         "created_at" to createdAt,
         "updated_at" to updatedAt,
+        "error_history" to ArrayList<Any?>(errorHistory),
+        "pm_replan_count" to pmReplanCount.toLong(),
     )
 
     companion object {
@@ -540,6 +544,8 @@ data class AutonomousTask(
             finishedAt = Json.str(m["finished_at"]),
             createdAt = Json.str(m["created_at"]),
             updatedAt = Json.str(m["updated_at"]),
+            errorHistory = Json.strs(m["error_history"]),
+            pmReplanCount = Json.int(m["pm_replan_count"]).coerceAtLeast(0),
         )
     }
 }
@@ -846,6 +852,8 @@ data class GlobalAutonomyConfig(
     val backendKind: BackendKind = BackendKind.ANDROID_LOCAL,
     val autoFailover: Boolean = true,
     val economyMode: Boolean = true,
+    val dynamicCostRouting: Boolean = true,
+    val adversarialReviewEnabled: Boolean = false,
 ) {
     fun toJson(): String = StrictJson.stringify(
         linkedMapOf<String, Any?>(
@@ -859,6 +867,8 @@ data class GlobalAutonomyConfig(
             "backend_kind" to backendKind.wire,
             "auto_failover" to autoFailover,
             "economy_mode" to economyMode,
+            "dynamic_cost_routing" to dynamicCostRouting,
+            "adversarial_review_enabled" to adversarialReviewEnabled,
         ),
     )
 
@@ -877,6 +887,8 @@ data class GlobalAutonomyConfig(
                 backendKind = BackendKind.parse(Json.str(m["backend_kind"])),
                 autoFailover = (m["auto_failover"] as? Boolean) ?: true,
                 economyMode = (m["economy_mode"] as? Boolean) ?: true,
+                dynamicCostRouting = (m["dynamic_cost_routing"] as? Boolean) ?: true,
+                adversarialReviewEnabled = (m["adversarial_review_enabled"] as? Boolean) ?: false,
             )
         }
     }

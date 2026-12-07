@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -162,7 +164,7 @@ class LiveStageLoader(context: Context) : LinearLayout(context) {
         override fun run() {
             if (!running) return
             val elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0
-            timerText.text = "%.1fs".format(elapsedSec)
+            timerText.text = String.format(Locale.US, "%.1fs", elapsedSec)
             main.postDelayed(this, 200L)
         }
     }

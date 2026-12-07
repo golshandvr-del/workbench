@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -35,7 +37,7 @@ object Files {
         return parts.joinToString("/")
     }
 
-    private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+    private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { String.format(Locale.US, "%02x", it) }
 
     /** Refuse links (including dangling links), case aliases, directories and parent-file conflicts. */
     private fun target(root: File, path: String): File {
@@ -341,8 +343,8 @@ object Files {
         val staged = entries.keys.map { linkedMapOf<String, Any?>("path" to it) as Obj }
         preflight(root, staged)   // links, case aliases and file/directory collisions refuse the whole archive
         val originals = entries.keys.associateWith { p -> target(root, p).let { if (it.isFile) it.readBytes() else null } }
-        val replaced = entries.keys.filter { originals[it] != null && !originals[it]!!.contentEquals(entries[it]!!) }
-        val unchanged = entries.keys.filter { originals[it] != null && originals[it]!!.contentEquals(entries[it]!!) }
+        val replaced = entries.keys.filter { k -> val orig = originals[k]; val cur = entries[k]; orig != null && cur != null && !orig.contentEquals(cur) }
+        val unchanged = entries.keys.filter { k -> val orig = originals[k]; val cur = entries[k]; orig != null && cur != null && orig.contentEquals(cur) }
         var backupName = ""
         if (replaced.isNotEmpty()) {
             val backupRoot = File(store.root, "backups").absoluteFile
@@ -351,7 +353,7 @@ object Files {
             var n = 1
             var backup = File(backupRoot, "zip-import-$n")
             while (!backup.mkdir()) { n++; backup = File(backupRoot, "zip-import-$n"); if (n > 10_000) throw ModelError("cannot create backup") }
-            for (p in replaced) atomicWrite(File(backup, p), originals[p]!!)
+            for (p in replaced) originals[p]?.let { atomicWrite(File(backup, p), it) }
             backupName = "backups/zip-import-$n"
         }
         val written = ArrayList<String>()
@@ -362,10 +364,10 @@ object Files {
                 written.add(p)
             }
         } catch (e: Exception) {
-            for (p in written.asReversed()) try {
+            for (p in written.asReversed()) runCatching {
                 val old = originals[p]
                 if (old == null) target(root, p).delete() else atomicWrite(target(root, p), old)
-            } catch (_: Exception) { }
+            }
             throw ModelError("Import failed; the files were restored. ${e.message}")
         }
         val report = ZipReport(written.toList(), replaced, unchanged, skipped, skippedCount, fixes, backupName)

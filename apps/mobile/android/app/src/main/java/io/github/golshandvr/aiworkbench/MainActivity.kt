@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -357,7 +359,7 @@ class MainActivity : Activity() {
                 addView(Ui5.body(this@MainActivity, summaryText, color = "text_dim"))
                 if (total > 0) addView(Ui5.progressBar(this@MainActivity, pct))
                 val totalTok = st.usage.sumOf { it.inputTokens.toLong() + it.outputTokens.toLong() }
-                val tokStr = if (totalTok >= 1000) "${"%.1f".format(totalTok / 1000.0)}k tok" else "$totalTok tok"
+                val tokStr = if (totalTok >= 1000) "${String.format(Locale.US, "%.1f", totalTok / 1000.0)}k tok" else "$totalTok tok"
                 val errStr = if (errEvents > 0) " · $errEvents err" else ""
                 val metaLine = "Tasks: $done/$total · Files: $fileCount · $tokStr$errStr" +
                     (if (gh.isBound) "\nRepo: ${gh.fullName}" else "")
@@ -389,7 +391,7 @@ class MainActivity : Activity() {
         val (summaryBox, summaryIn) = Ui5.labeledInput(this, "Project Summary / Goal", "Brief description of what this project builds", st.spec.summary, minLines = 2)
         val (instrBox, instrIn) = Ui5.labeledInput(this, "Project Instructions", "Coding rules, architecture notes, or constraints for agents", st.projectInstructions, minLines = 3)
         var selectedLevel = st.autonomyPolicy.level
-        val levelLabels = AutonomyLevel.entries.map { it.wire.uppercase() }
+        val levelLabels = AutonomyLevel.entries.map { it.wire.uppercase(Locale.US) }
         val segHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun rebuildSeg() {
             segHolder.removeAllViews()
@@ -511,7 +513,7 @@ class MainActivity : Activity() {
     private fun pickExportLog(projectId: String, filter: DiagnosticLogFilter = DiagnosticLogFilter.ALL) {
         pendingExportLogProjectId = projectId
         pendingExportLogFilter = filter
-        val suffix = if (filter == DiagnosticLogFilter.ALL) "" else "-${filter.label.lowercase()}"
+        val suffix = if (filter == DiagnosticLogFilter.ALL) "" else "-${filter.label.lowercase(Locale.US)}"
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/plain"
@@ -627,12 +629,12 @@ class MainActivity : Activity() {
         val allStates = allProjectIds().map { AutonomyRuntimeHolder.projectStore(this, it).load() }
         val portfolio = WorkspaceAnalyticsEngine.summarize(allStates)
         card("Global Mission Control & Activity") {
-            val tokStr = if (portfolio.totalTokens >= 1_000_000) "%.1fM".format(portfolio.totalTokens / 1_000_000.0)
-            else if (portfolio.totalTokens >= 1_000) "%.1fk".format(portfolio.totalTokens / 1_000.0)
+            val tokStr = if (portfolio.totalTokens >= 1_000_000) String.format(Locale.US, "%.1fM", portfolio.totalTokens / 1_000_000.0)
+            else if (portfolio.totalTokens >= 1_000) String.format(Locale.US, "%.1fk", portfolio.totalTokens / 1_000.0)
             else "${portfolio.totalTokens}"
             addView(Ui5.statRow(this@MainActivity, listOf(
                 tokStr to "ALL TOKENS",
-                "\$${"%.3f".format(portfolio.totalCostUsd)}" to "EST. USD",
+                "\$${String.format(Locale.US, "%.3f", portfolio.totalCostUsd)}" to "EST. USD",
                 "${portfolio.supervisorInterventions}/${portfolio.totalCommits}" to "HEALS/COMMITS",
             )))
             val filters = GlobalActivityFilter.entries
@@ -795,7 +797,7 @@ class MainActivity : Activity() {
         val update = ReleaseInfo.isUpdateAvailable(BuildConfig.VERSION_NAME, mobile)
         status.text = when {
             mobile == null && desktop == null -> getString(R.string.no_releases)
-            update -> getString(R.string.mobile_update_available, mobile!!.version.toString())
+            update && mobile != null -> getString(R.string.mobile_update_available, mobile.version.toString())
             else -> getString(R.string.mobile_up_to_date)
         }
         desktop?.let { addReleaseRow(getString(R.string.desktop_label), it, preferredAsset = it.assets.firstOrNull { a -> a.name.endsWith("_Setup.bat") }) }
@@ -835,8 +837,8 @@ class MainActivity : Activity() {
         private const val STATE_PROJECTS_FILTER = "projects_filter"
         private const val STATE_HISTORY_FILTER = "history_filter"
         private fun formatBytes(bytes: Long): String = when {
-            bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
-            bytes >= 1_024 -> "%.0f KB".format(bytes / 1_024.0)
+            bytes >= 1_048_576 -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+            bytes >= 1_024 -> String.format(Locale.US, "%.0f KB", bytes / 1_024.0)
             else -> "$bytes B"
         }
         private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {

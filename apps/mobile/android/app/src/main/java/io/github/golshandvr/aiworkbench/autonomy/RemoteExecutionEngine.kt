@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.GitHubApi
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
@@ -35,7 +37,7 @@ enum class RemoteRunState(val wire: String) {
     fun isTerminal(): Boolean = this in setOf(COMPLETED, FAILED, CANCELLED, TIMED_OUT, EXPIRED)
 
     companion object {
-        fun parse(raw: String): RemoteRunState = entries.firstOrNull { it.wire == raw.lowercase() } ?: CREATED
+        fun parse(raw: String): RemoteRunState = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: CREATED
     }
 }
 
@@ -360,7 +362,7 @@ class GitHubActionsBackend(
 object ArtifactIntegrityValidator {
     fun extractSafely(zipFile: File, destDir: File, maxTotalBytes: Long = 50L * 1024L * 1024L): Pair<List<String>, String> {
         require(zipFile.isFile) { "Artifact archive not found" }
-        val zipSha = MessageDigest.getInstance("SHA-256").digest(zipFile.readBytes()).joinToString("") { "%02x".format(it) }
+        val zipSha = MessageDigest.getInstance("SHA-256").digest(zipFile.readBytes()).joinToString("") { String.format(Locale.US, "%02x", it) }
         val canonicalDest = destDir.apply { mkdirs() }.canonicalFile
         val extracted = ArrayList<String>()
         var totalWritten = 0L

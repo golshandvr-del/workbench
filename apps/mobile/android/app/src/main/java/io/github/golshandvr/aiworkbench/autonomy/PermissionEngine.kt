@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Diagnose
 import io.github.golshandvr.aiworkbench.core.Files
 
@@ -40,7 +42,7 @@ class PermissionEngine(
     ): PermissionDecision {
         // 1. Budget guard
         if (policy.maxBudgetUsd > 0.0 && currentCostUsd >= policy.maxBudgetUsd) {
-            return gate(PermissionAction.BUDGET_EXCEEDED, "Project spend (\$${"%.4f".format(currentCostUsd)}) reached budget limit (\$${"%.2f".format(policy.maxBudgetUsd)})")
+            return gate(PermissionAction.BUDGET_EXCEEDED, "Project spend (\$${String.format(Locale.US, "%.4f", currentCostUsd)}) reached budget limit (\$${String.format(Locale.US, "%.2f", policy.maxBudgetUsd)})")
         }
 
         // 2. Agent & task tool allowlist
@@ -85,7 +87,7 @@ class PermissionEngine(
 
             "run_validation", "run_command" -> {
                 val cmd = command.orEmpty().trim()
-                val lower = cmd.lowercase()
+                val lower = cmd.lowercase(Locale.US).replace(Regex("""\s+"""), " ")
                 if (dangerousShellTokens.any { lower.contains(it) }) {
                     return PermissionDecision.Deny("Blocked disallowed command pattern: '$cmd'")
                 }

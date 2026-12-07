@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.ProjectBundle
 import io.github.golshandvr.aiworkbench.core.ProjectStore
@@ -103,8 +105,8 @@ object ProjectDiagnosticLogBuilder {
 
         // 2. Execution events (tool calls, commands, errors, retries, file changes, progress)
         for (ev in state.events) {
-            val typeLower = ev.type.lowercase()
-            val msgLower = ev.message.lowercase()
+            val typeLower = ev.type.lowercase(Locale.US)
+            val msgLower = ev.message.lowercase(Locale.US)
             val level = when {
                 typeLower in setOf("error", "test_failed", "failed") || msgLower.contains("http 4") || msgLower.contains("http 5") -> "ERROR"
                 typeLower == "needs_input" || msgLower.contains("watchdog") || msgLower.contains("auto-retry") || msgLower.contains("failover") || msgLower.contains("rate limit") -> "WARN"

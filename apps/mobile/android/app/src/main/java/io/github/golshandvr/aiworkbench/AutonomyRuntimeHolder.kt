@@ -149,6 +149,7 @@ object AutonomyRuntimeHolder {
             githubBindingStore = githubBindingStore(context, projectId),
             remoteExecutionStore = remoteExecutionStore(context, projectId),
             assistanceStore = assistanceStore(context, projectId),
+            crossProjectMemoryStore = crossProjectMemoryStore(context),
         )
     }
 

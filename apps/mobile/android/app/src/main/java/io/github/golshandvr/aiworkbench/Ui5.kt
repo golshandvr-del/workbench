@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
@@ -107,7 +109,7 @@ object Ui5 {
     }
 
     fun caps(ctx: Context, text: String): TextView = TextView(ctx).apply {
-        this.text = text.uppercase()
+        this.text = text.uppercase(Locale.US)
         textSize = sp("label_caps")
         typeface = SANS_BOLD
         letterSpacing = 0.08f
@@ -268,7 +270,7 @@ object Ui5 {
             else -> c(ctx, "raised_hi") to c(ctx, "text_dim")
         }
         return TextView(ctx).apply {
-            this.text = text.uppercase()
+            this.text = text.uppercase(Locale.US)
             contentDescription = "Status: $text"
             textSize = sp("label_caps")
             typeface = SANS_BOLD
@@ -400,7 +402,7 @@ object Ui5 {
                     layoutParams = matchWrap(ctx, 6)
                 })
                 line.startsWith("## ") -> addView(TextView(ctx).apply {
-                    text = line.removePrefix("## ").trim().uppercase()
+                    text = line.removePrefix("## ").trim().uppercase(Locale.US)
                     textSize = sp("label_caps")
                     typeface = SANS_BOLD
                     letterSpacing = 0.08f

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * Status report to the project manager and routing of the manager's decision (roadmap 4.4.0 / mobile 1.5.0,
  * flowchart F18–F21, F25).
@@ -27,7 +29,7 @@ Add two fields to the AIWB_MANAGER_PROPOSAL JSON:
         is List<*> -> if (v.isEmpty()) false else null
         else -> {
             // Whole statements only: 'no tests yet' and 'not done' remain unknown.
-            val s = (v?.toString() ?: "").trim().lowercase().trimEnd('.', '!', ' ')
+            val s = (v?.toString() ?: "").trim().lowercase(Locale.US).trimEnd('.', '!', ' ')
             if (s in TRUE) true else if (s in FALSE) false else null
         }
     }

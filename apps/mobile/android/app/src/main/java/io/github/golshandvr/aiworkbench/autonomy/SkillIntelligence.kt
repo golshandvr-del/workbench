@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -24,7 +26,7 @@ enum class SkillValidationStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): SkillValidationStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: PENDING
+        fun parse(raw: String): SkillValidationStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: PENDING
     }
 }
 
@@ -36,7 +38,7 @@ enum class SkillSecurityStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): SkillSecurityStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNSCANNED
+        fun parse(raw: String): SkillSecurityStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNSCANNED
     }
 }
 
@@ -209,7 +211,7 @@ object SkillSecurityScanner {
                 for (line in fm.lines()) {
                     val colon = line.indexOf(':')
                     if (colon > 0) {
-                        val k = line.substring(0, colon).trim().lowercase()
+                        val k = line.substring(0, colon).trim().lowercase(Locale.US)
                         val v = line.substring(colon + 1).trim().trim('"', '\'')
                         when (k) {
                             "name" -> name = v
@@ -262,7 +264,7 @@ object SkillSecurityScanner {
 
         if (errors.isNotEmpty()) return null to report
 
-        val id = "skill-" + name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        val id = "skill-" + name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-')
         val snap = SkillVersionSnapshot(version, hash, body, license = license)
         val pkg = SkillPackageRecord(
             id = id,
@@ -285,7 +287,7 @@ object SkillSecurityScanner {
     }
 
     private fun sha256(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { String.format(Locale.US, "%02x", it) }
 }
 
 class SkillRegistryStore(private val file: File) {
@@ -341,10 +343,10 @@ class SkillRegistryStore(private val file: File) {
     }
 
     fun search(query: String, category: String? = null): List<SkillPackageRecord> {
-        val q = query.trim().lowercase()
+        val q = query.trim().lowercase(Locale.US)
         return loadAll().filter { s ->
             (category.isNullOrBlank() || s.category.equals(category, ignoreCase = true)) &&
-                (q.isEmpty() || s.name.lowercase().contains(q) || s.description.lowercase().contains(q) || s.technologies.any { it.lowercase().contains(q) })
+                (q.isEmpty() || s.name.lowercase(Locale.US).contains(q) || s.description.lowercase(Locale.US).contains(q) || s.technologies.any { it.lowercase(Locale.US).contains(q) })
         }
     }
 }

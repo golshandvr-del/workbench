@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Files
 import io.github.golshandvr.aiworkbench.core.ModelError
 import io.github.golshandvr.aiworkbench.core.State
@@ -43,7 +45,7 @@ class LocalGitManager(
 
     /** Creates an isolated copy of the project files for a worker task on its own branch. */
     fun createWorkerWorkspace(taskId: String, attemptId: String): WorkerWorkspace {
-        val branch = "aiwb/task-${taskId.lowercase().replace(Regex("[^a-z0-9-]"), "-")}"
+        val branch = "aiwb/task-${taskId.lowercase(Locale.US).replace(Regex("[^a-z0-9-]"), "-")}"
         val dir = File(workspacesDir, "$taskId-$attemptId")
         if (dir.exists()) dir.deleteRecursively()
         dir.mkdirs()
@@ -99,7 +101,8 @@ class LocalGitManager(
         branch: String = "aiwb/main",
         expectedPaths: List<String>? = null,
     ): MergeResult {
-        val changed = inspectWorkspaceChanges(ws)
+        val rawChanged = inspectWorkspaceChanges(ws)
+        val changed = if (!expectedPaths.isNullOrEmpty()) rawChanged.filter { it in expectedPaths } else rawChanged
         if (changed.isEmpty()) {
             return MergeResult(ok = true, message = "No file changes to merge")
         }
@@ -109,9 +112,6 @@ class LocalGitManager(
         for (rel in changed) {
             if (Files.safePath(rel) != rel) {
                 return MergeResult(ok = false, message = "Blocked unsafe path during merge: '$rel'")
-            }
-            if (expectedPaths != null && expectedPaths.isNotEmpty() && rel !in expectedPaths) {
-                continue
             }
             val currentFile = File(mainFilesDir, rel)
             val currentSha = if (currentFile.isFile) sha256(currentFile.readBytes()) else null
@@ -199,7 +199,7 @@ class LocalGitManager(
             digest.update(rel.toByteArray(Charsets.UTF_8))
             digest.update(File(mainFilesDir, rel).readBytes())
         }
-        val sha = digest.digest().joinToString("") { "%02x".format(it) }.take(12)
+        val sha = digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }.take(12)
         val commitDir = File(vcsDir, "commits/$sha").apply { mkdirs() }
         for (rel in allFiles) {
             val dst = File(commitDir, rel)
@@ -256,5 +256,5 @@ class LocalGitManager(
     }
 
     private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { String.format(Locale.US, "%02x", it) }
 }

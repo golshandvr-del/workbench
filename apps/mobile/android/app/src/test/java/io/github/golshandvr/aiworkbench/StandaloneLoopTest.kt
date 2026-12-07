@@ -78,7 +78,7 @@ class StandaloneLoopTest {
             assertEquals("needs_decision", t["status"])
             val reason = Json.str(t["blocked_reason"])
             assertTrue(reason, reason.startsWith("SQLite or JSON files?") && !reason.contains("storage layer"))
-        } finally { p.store.root.parentFile.deleteRecursively() }
+        } finally { p.store.root.parentFile?.deleteRecursively() }
     }
 
     @Test fun bf057DroppedAndRejectedPromptsCloseAttemptsAndAllowRestart() {
@@ -102,7 +102,7 @@ class StandaloneLoopTest {
                 // Rejecting an old answer must never detach the newer active attempt.
                 p.ingest(hid, "late-response", answer(h))
                 assertEquals(fresh["attempt_id"], State.require(p.state(), "tasks", tid)["active_attempt_id"])
-            } finally { p.store.root.parentFile.deleteRecursively() }
+            } finally { p.store.root.parentFile?.deleteRecursively() }
         }
     }
 
@@ -140,7 +140,7 @@ class StandaloneLoopTest {
             val fresh = p.startTask(tid)
             assertTrue(fresh["attempt_id"] != h["attempt_id"])
             assertFalse(g.steps().any { it.key == "continue" })
-        } finally { p.store.root.parentFile.deleteRecursively() }
+        } finally { p.store.root.parentFile?.deleteRecursively() }
     }
 
     @Test fun bf011FailedValidationNoteSurvivesRestartAndReachesPrompt() {
@@ -175,7 +175,7 @@ class StandaloneLoopTest {
                 }
             }
             assertFalse(Json.str(restarted.startTask(tid)["prompt"]).contains("DO NOT LEAK"))
-        } finally { p.store.root.parentFile.deleteRecursively() }
+        } finally { p.store.root.parentFile?.deleteRecursively() }
     }
 
     @Test fun bf013RejectedDeliveryReasonSurvivesRestartAndReachesPrompt() {
@@ -197,7 +197,7 @@ class StandaloneLoopTest {
             assertTrue(prompt.contains("done"))
             assertFalse(prompt.contains("This is the first handoff"))
             assertEquals(reason, Json.obj(State.require(p.state(), "handoffs", hid)["resolution"])["reason"])
-        } finally { p.store.root.parentFile.deleteRecursively() }
+        } finally { p.store.root.parentFile?.deleteRecursively() }
     }
 
     @Test fun charterFixtureIsValid() {

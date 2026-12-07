@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -51,7 +53,7 @@ object OnDeviceSymbolGraph {
 
     fun indexWorkspace(filesDir: File, backend: ExecutionBackend): SymbolIndex {
         val codeFiles = backend.listFiles(filesDir).filter { rel ->
-            val l = rel.lowercase()
+            val l = rel.lowercase(Locale.US)
             l.endsWith(".kt") || l.endsWith(".java") || l.endsWith(".py") || l.endsWith(".ts") || l.endsWith(".js")
         }
         val defs = ArrayList<SymbolDef>()

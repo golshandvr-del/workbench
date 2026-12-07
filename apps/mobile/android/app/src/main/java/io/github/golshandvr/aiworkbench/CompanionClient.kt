@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import org.json.JSONObject
 
 /**
@@ -47,13 +49,13 @@ data class PairingCode(val host: String, val port: Int, val pairingId: String, v
         }
 
         fun fromSecret(host: String, port: Int, raw: ByteArray): PairingCode {
-            val id = CompanionCrypto.hmac(raw, "aiwb-pair-id-v2".toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
+            val id = CompanionCrypto.hmac(raw, "aiwb-pair-id-v2".toByteArray()).joinToString("") { String.format(Locale.US, "%02x", it) }.take(12)
             return PairingCode(host, port, "pair-$id", CompanionCrypto.hmac(raw, "aiwb-pair-key-v2".toByteArray()))
         }
 
         /** Case, spaces and dashes are ignored; 0→O, 1→I, 8→B are accepted as typing mistakes. */
         fun normalizeCode(text: String): String? {
-            val c = text.uppercase().filter { it !in " -_\t\r\n" }
+            val c = text.uppercase(Locale.US).filter { it !in " -_\t\r\n" }
                 .map { when (it) { '0' -> 'O'; '1' -> 'I'; '8' -> 'B'; else -> it } }.joinToString("")
             return if (c.length == CODE_LEN && c.all { it in ALPHABET }) c else null
         }
@@ -203,15 +205,15 @@ object CompanionView {
             .append(" · blocked ").append(sum.optInt("blocked_tasks")).append('\n')
         sb.append("→ ").append(state.optString("next_action")).append('\n')
         val warn = state.optJSONArray("warnings")
-        for (i in 0 until (warn?.length() ?: 0)) sb.append("⚠ ").append(warn!!.optString(i)).append('\n')
+        warn?.let { w -> for (i in 0 until w.length()) sb.append("⚠ ").append(w.optString(i)).append('\n') }
         val tasks = state.optJSONArray("tasks")
         for (i in 0 until (tasks?.length() ?: 0)) {
-            val t = tasks!!.optJSONObject(i) ?: continue
+            val t = tasks?.optJSONObject(i) ?: continue
             sb.append(t.optString("task_id")).append("  ").append(t.optString("status_text")).append("  ").append(t.optString("title")).append('\n')
         }
         val builds = state.optJSONArray("builds")
         for (i in 0 until (builds?.length() ?: 0)) {
-            val b = builds!!.optJSONObject(i) ?: continue
+            val b = builds?.optJSONObject(i) ?: continue
             sb.append("build ").append(b.optLong("run_id")).append(" ").append(b.optString("outcome")).append(" ")
                 .append(b.optString("commit_sha").take(12)).append('\n')
         }

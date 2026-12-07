@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * One paste box for model answers on the phone (roadmap mobile 1.0.0; same rules as desktop 3.2.0).
  *
@@ -137,7 +139,7 @@ object Intake {
                 val attrs = LinkedHashMap<String, String>()
                 val rest = StringBuilder(attrsText)
                 for (a in ATTR.findAll(attrsText)) {
-                    val k = a.groupValues[1].lowercase()
+                    val k = a.groupValues[1].lowercase(Locale.US)
                     if (attrs.containsKey(k)) throw IntakeError("Duplicate '$k' in the header on line ${i + 1}.")
                     attrs[k] = a.groups[2]?.value ?: a.groups[3]?.value ?: ""
                     for (p in a.range) rest.setCharAt(p, ' ')
@@ -148,7 +150,7 @@ object Intake {
                 val path = safePath(attrs.getValue("path"))
                 val action = attrs["action"]?.trim()?.ifEmpty { null } ?: "write"
                 if (action !in setOf("write", "delete")) throw IntakeError("Unsupported action '$action' for '$path'.")
-                val mode = attrs["body"]?.trim()?.lowercase()?.ifEmpty { null } ?: "auto"
+                val mode = attrs["body"]?.trim()?.lowercase(Locale.US)?.ifEmpty { null } ?: "auto"
                 if (mode !in setOf("auto", "raw", "fenced")) throw IntakeError("Unsupported body mode '$mode' on line ${i + 1}.")
                 val (content, next) = body(i + 1, END_FILE, "File block for '$path'", mode)
                 files.add(FileOp(path, action, content))
@@ -167,7 +169,7 @@ object Intake {
             i++
         }
         if (files.isEmpty() && cmds.isEmpty()) throw IntakeError("No complete AI Workbench file/command blocks were found.")
-        val dup = files.groupBy { it.path.lowercase() }.filter { it.value.size > 1 }.keys
+        val dup = files.groupBy { it.path.lowercase(Locale.US) }.filter { it.value.size > 1 }.keys
         if (dup.isNotEmpty()) throw IntakeError("The same file appears twice: ${dup.joinToString()}.")
         return Parsed(files, cmds, "AIWB blocks", fixes)
     }

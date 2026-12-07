@@ -8,9 +8,14 @@ from __future__ import annotations
 
 import queue
 import threading
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+try:
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+except ImportError:  # headless environments without Tcl/Tk
+    tk = None  # type: ignore[assignment]
+    messagebox = None  # type: ignore[assignment]
+    ttk = None  # type: ignore[assignment]
 from typing import Any, Callable, Sequence
 
 from . import sync as gs

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 /**
  * Project-aware GitHub Actions CI Workflow Generator (v5.5.0).
  *
@@ -26,7 +28,7 @@ object CiWorkflowGenerator {
     const val DEFAULT_WORKFLOW_PATH = ".github/workflows/ci.yml"
 
     fun detectStack(workspaceFiles: List<String>): ProjectStack {
-        val lower = workspaceFiles.map { it.replace('\\', '/').lowercase() }
+        val lower = workspaceFiles.map { it.replace('\\', '/').lowercase(Locale.US) }
         val hasGradle = lower.any {
             it.endsWith("build.gradle") || it.endsWith("build.gradle.kts") || it.endsWith("androidmanifest.xml")
         }

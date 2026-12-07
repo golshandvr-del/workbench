@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * Smart problem detection and the troubleshooting prompt (roadmap 4.2.0 / mobile 1.3.0, flowchart F13–F15).
  *
@@ -132,7 +134,7 @@ object Diagnose {
             if (!inScope(p, allowedPaths)) add("out_of_scope", "$p is outside this task's allowed paths (${allowedPaths.joinToString(", ")})", p)
             if (f.fenced && !f.fenceBalanced && !openFile) add("truncated", "the code fence in $p was never closed", p)
             if (f.body.isBlank()) { add("empty_file", "$p is empty", p); continue }
-            val low = p.lowercase()
+            val low = p.lowercase(Locale.US)
             if (CODE_EXT.any { low.endsWith(it) } && !f.fenced)
                 add("copy_damage", "$p is not inside a four-backtick fence; indentation or backticks may be lost", p)
             else if (low.endsWith(".py") && pythonIndentLost(f.body))

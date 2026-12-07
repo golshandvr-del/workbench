@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.State
 import java.io.File
 import java.security.MessageDigest
@@ -138,7 +140,7 @@ data class ParsedVoiceCommand(
 object VoiceCommandRouter {
     fun parse(transcript: String): ParsedVoiceCommand {
         val t = transcript.trim()
-        val l = t.lowercase()
+        val l = t.lowercase(Locale.US)
         return when {
             l.contains("status") || l.contains("وضعیت") || l.contains("گزارش") || l.contains("چند تا") ->
                 ParsedVoiceCommand(VoiceIntentKind.STATUS_BRIEFING, t)
@@ -234,7 +236,7 @@ object DeclarativePluginMarketplace {
     private fun manifest(id: String, name: String, desc: String, workflows: List<String>): WorkbenchModuleManifest {
         val seed = "$id|1.0.0|${workflows.joinToString(",")}|declarative"
         val sha = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .joinToString("") { String.format(Locale.US, "%02x", it) }
         return WorkbenchModuleManifest(
             moduleId = id,
             displayName = name,

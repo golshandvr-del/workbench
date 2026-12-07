@@ -150,9 +150,9 @@ class ScanActivity : Activity() {
 
     private fun stop() {
         active = false
-        try { session?.close() } catch (_: Exception) {}
-        try { camera?.close() } catch (_: Exception) {}
-        try { reader?.close() } catch (_: Exception) {}
+        runCatching { session?.close() }
+        runCatching { camera?.close() }
+        runCatching { reader?.close() }
         session = null; camera = null; reader = null
         thread?.quitSafely()
         thread = null; handler = null

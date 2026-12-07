@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.GitHubApi
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.ModelError
@@ -28,7 +30,7 @@ enum class GitHubAuthMode(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): GitHubAuthMode = entries.firstOrNull { it.wire == raw.lowercase() } ?: FINE_GRAINED_PAT_FALLBACK
+        fun parse(raw: String): GitHubAuthMode = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: FINE_GRAINED_PAT_FALLBACK
     }
 }
 
@@ -43,7 +45,7 @@ enum class RepoSyncState(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): RepoSyncState = entries.firstOrNull { it.wire == raw.lowercase() } ?: LOCAL_ONLY
+        fun parse(raw: String): RepoSyncState = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: LOCAL_ONLY
     }
 }
 

@@ -152,7 +152,7 @@ class ReportTest {
             p.store.transaction("unfinished work fixture") { s -> State.require(s, "tasks", a)["status"] = "ready" }
             val out = pasteAndAccept(block(JSONArray(), "done"))
             assertEquals("next_stage", Json.obj(Json.obj(out["result"])["decision"])["route"])
-        } finally { p.store.root.parentFile.deleteRecursively() }
+        } finally { p.store.root.parentFile?.deleteRecursively() }
     }
 
     @Test fun emptyPlanWithoutDecisionIsRefused() {

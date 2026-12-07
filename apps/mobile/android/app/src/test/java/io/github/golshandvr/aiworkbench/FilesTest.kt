@@ -329,7 +329,7 @@ class FilesTest {
     // BF-074: the export is built from the project id when the picker returns, not kept in an Activity field
     @Test fun bf074ExportIsBuiltFromTheProjectId() {
         val (p, _) = project()
-        val dir = p.store.root.parentFile
+        val dir = requireNotNull(p.store.root.parentFile)
         val name = p.store.root.name
         val bundle = Exports.bundleBytes(dir, name, "1.0.0")!!
         assertTrue(String(bundle, Charsets.UTF_8).trimStart().startsWith("{"))

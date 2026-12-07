@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -26,7 +28,7 @@ enum class KnowledgeConfidence(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): KnowledgeConfidence = entries.firstOrNull { it.wire == raw.lowercase() } ?: MEDIUM
+        fun parse(raw: String): KnowledgeConfidence = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: MEDIUM
     }
 }
 
@@ -37,7 +39,7 @@ enum class VerificationState(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): VerificationState = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNVERIFIED
+        fun parse(raw: String): VerificationState = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNVERIFIED
     }
 }
 
@@ -382,13 +384,13 @@ data class ProjectKnowledgeGraph(
     }
 
     fun search(query: String): List<CodeFileFact> {
-        val q = query.trim().lowercase()
+        val q = query.trim().lowercase(Locale.US)
         if (q.isEmpty()) return observedFiles.take(30)
         return observedFiles.filter { f ->
-            f.path.lowercase().contains(q) ||
-                f.moduleName.lowercase().contains(q) ||
-                f.layer.lowercase().contains(q) ||
-                f.symbols.any { it.lowercase().contains(q) }
+            f.path.lowercase(Locale.US).contains(q) ||
+                f.moduleName.lowercase(Locale.US).contains(q) ||
+                f.layer.lowercase(Locale.US).contains(q) ||
+                f.symbols.any { it.lowercase(Locale.US).contains(q) }
         }
     }
 
@@ -528,7 +530,7 @@ object ProjectCodeIndexer {
 
         for (rel in paths) {
             val text = runCatching { backend.readFile(filesDir, rel) }.getOrNull() ?: continue
-            val ext = rel.substringAfterLast('.', "").lowercase()
+            val ext = rel.substringAfterLast('.', "").lowercase(Locale.US)
             val lang = when (ext) {
                 "kt", "kts" -> "kotlin"
                 "java" -> "java"
@@ -613,14 +615,14 @@ object ProjectCodeIndexer {
     private fun inferModuleName(relPath: String, packageName: String): String {
         val parts = relPath.split('/').filter { it.isNotBlank() }
         val skip = setOf("src", "main", "test", "java", "kotlin", "app", "lib", "pkg")
-        val meaningful = parts.dropLast(1).firstOrNull { it.lowercase() !in skip }
+        val meaningful = parts.dropLast(1).firstOrNull { it.lowercase(Locale.US) !in skip }
         if (meaningful != null) return meaningful
         if (packageName.isNotBlank()) return packageName.substringAfterLast('.')
         return "root"
     }
 
     private fun inferLayer(relPath: String, moduleName: String): String {
-        val lower = "$relPath $moduleName".lowercase()
+        val lower = "$relPath $moduleName".lowercase(Locale.US)
         return when {
             lower.contains("test") -> "verification"
             lower.contains("ui") || lower.contains("view") || lower.contains("screen") || lower.contains("activity") -> "presentation"
@@ -633,7 +635,7 @@ object ProjectCodeIndexer {
 
     private fun sha256Hex(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 }
 

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import org.json.JSONObject
 
 /**
@@ -19,7 +21,7 @@ data class ReleaseManifest(
 ) {
     /** True only when [sha256] (lowercase hex) is listed for [name] in this manifest. */
     fun matches(name: String, sha256: String): Boolean =
-        artifacts.any { it.name == name && it.sha256 == sha256.lowercase() }
+        artifacts.any { it.name == name && it.sha256 == sha256.lowercase(Locale.US) }
 
     companion object {
         private val APPS = setOf("ai-workbench-desktop", "ai-workbench-mobile")

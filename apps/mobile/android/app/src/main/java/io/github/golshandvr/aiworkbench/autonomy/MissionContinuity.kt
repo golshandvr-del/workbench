@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -25,7 +27,7 @@ enum class MissionStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): MissionStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: PLANNED
+        fun parse(raw: String): MissionStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: PLANNED
     }
 }
 
@@ -241,7 +243,7 @@ object ContextPackageBuilder {
         if (missionVerifs.isNotEmpty()) {
             sb.appendLine("\n## Latest Verification Evidence")
             for (v in missionVerifs) {
-                sb.appendLine("- [${v.status.wire.uppercase()}] ${v.kind.wire} @ ${v.commitSha.take(8).ifEmpty { "working-tree" }}: ${v.summary}")
+                sb.appendLine("- [${v.status.wire.uppercase(Locale.US)}] ${v.kind.wire} @ ${v.commitSha.take(8).ifEmpty { "working-tree" }}: ${v.summary}")
             }
         }
         if (mission.knownFailures.isNotEmpty()) {
@@ -284,7 +286,7 @@ enum class VerificationKind(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): VerificationKind = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNIT_TEST
+        fun parse(raw: String): VerificationKind = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNIT_TEST
     }
 }
 
@@ -297,7 +299,7 @@ enum class VerificationStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): VerificationStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: NOT_RUN
+        fun parse(raw: String): VerificationStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: NOT_RUN
     }
 }
 

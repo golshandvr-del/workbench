@@ -268,4 +268,22 @@ class V6EvolutionSuiteTest {
         assertTrue(ok)
         assertTrue(mgr.isInstalledAndEnabled("playwright-web-e2e"))
     }
+
+    @Test
+    fun sprint1_crossProjectMemoryIntegratesWithProjectManagerEngine() {
+        val dir = tmp.newFolder("pm_mem_s1")
+        val mem = CrossProjectMemoryStore(File(dir, "engineering_memory.json"))
+        mem.recordLesson(
+            EngineeringLesson(
+                stack = "Android (Gradle)",
+                errorPattern = "validate-yaml tab indentation",
+                rootCause = "YAML forbids tab characters",
+                provenFix = "Replace tabs with 2 spaces before calling validate-yaml",
+                sourceProjectId = "previous-app",
+            ),
+        )
+        val recalled = mem.recallLessonsFor("Fix validate-yaml tab indentation in workflow")
+        assertEquals(1, recalled.size)
+        assertTrue(recalled.first().provenFix.contains("2 spaces"))
+    }
 }

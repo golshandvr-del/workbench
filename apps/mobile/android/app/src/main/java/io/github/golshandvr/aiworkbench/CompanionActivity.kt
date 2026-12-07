@@ -113,7 +113,7 @@ class CompanionActivity : Activity() {
         val paired = pairing != null
         findViewById<View>(R.id.pair_section).visibility = if (paired) View.GONE else View.VISIBLE
         findViewById<View>(R.id.paired_section).visibility = if (paired) View.VISIBLE else View.GONE
-        if (paired) status.text = getString(R.string.paired_with, pairing!!.host, pairing!!.port)
+        val p = pairing; if (paired && p != null) status.text = getString(R.string.paired_with, p.host, p.port)
     }
 
     private fun pair(code: PairingCode) {

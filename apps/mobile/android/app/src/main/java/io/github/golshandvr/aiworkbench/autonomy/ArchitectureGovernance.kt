@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -73,7 +75,7 @@ enum class AdrStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): AdrStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: PROPOSED
+        fun parse(raw: String): AdrStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: PROPOSED
     }
 }
 
@@ -157,7 +159,7 @@ class AdrStore(private val file: File) {
     /** Appends a new ADR; never deletes existing history. */
     fun record(adr: ArchitectureDecisionRecord): ArchitectureDecisionRecord = synchronized(lock) {
         val current = loadAll()
-        val id = adr.id.ifBlank { "ADR-%04d".format(current.size + 1) }
+        val id = adr.id.ifBlank { String.format(Locale.US, "ADR-%04d", current.size + 1) }
         val finalAdr = adr.copy(id = id, updatedAt = State.nowUtc())
         saveAll(current + finalAdr)
         finalAdr
@@ -168,7 +170,7 @@ class AdrStore(private val file: File) {
         val current = loadAll()
         val old = current.firstOrNull { it.id == oldAdrId }
             ?: throw IllegalArgumentException("ADR '$oldAdrId' not found")
-        val newId = replacement.id.ifBlank { "ADR-%04d".format(current.size + 1) }
+        val newId = replacement.id.ifBlank { String.format(Locale.US, "ADR-%04d", current.size + 1) }
         val newAdr = replacement.copy(id = newId, status = AdrStatus.ACCEPTED, updatedAt = State.nowUtc())
         val updatedOld = old.copy(status = AdrStatus.SUPERSEDED, supersededById = newId, updatedAt = State.nowUtc())
         val next = current.map { if (it.id == oldAdrId) updatedOld else it } + newAdr
@@ -185,7 +187,7 @@ class AdrStore(private val file: File) {
         }
         for (a in adrs.reversed()) {
             appendLine()
-            appendLine("## ${a.id}: ${a.title} [${a.status.wire.uppercase()}]")
+            appendLine("## ${a.id}: ${a.title} [${a.status.wire.uppercase(Locale.US)}]")
             appendLine("- Author: ${a.authorRole} · Date: ${a.createdAt.take(10)}")
             if (a.affectedModules.isNotEmpty()) appendLine("- Modules: ${a.affectedModules.joinToString(", ")}")
             appendLine("- Context: ${a.context}")

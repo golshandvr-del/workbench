@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.ModelError
 import io.github.golshandvr.aiworkbench.core.Obj
@@ -46,7 +48,9 @@ class ProjectManagerEngine(
     private val githubBindingStore: GitHubBindingStore? = null,
     private val remoteExecutionStore: RemoteExecutionStore? = null,
     private val assistanceStore: HumanAssistanceQueueStore? = null,
+    private val crossProjectMemoryStore: CrossProjectMemoryStore? = null,
 ) {
+    private val antiPatternRegistry = FailureAntiPatternRegistry()
     private val workerRuntime = WorkerRuntime(gateway, backend, gitManager)
 
     fun resolveManagerCandidates(): List<Pair<ProviderConnection, ModelProfile>> {
@@ -113,7 +117,7 @@ class ProjectManagerEngine(
             if (state.tasks.isNotEmpty()) {
                 state.tasks.forEach { task ->
                     val err = if (task.lastError.isNotBlank()) " | lastError=${task.lastError.take(100)}" else ""
-                    appendLine("  * ${task.id} [${task.status.wire.uppercase()}]: ${task.title}$err")
+                    appendLine("  * ${task.id} [${task.status.wire.uppercase(Locale.US)}]: ${task.title}$err")
                 }
             }
             appendLine("- Workspace Files (${files.size} total): ${files.take(40).joinToString(", ").ifEmpty { "none" }}")
@@ -391,6 +395,33 @@ class ProjectManagerEngine(
             val st = projectStore.load()
             val batch = TaskScheduler.selectNextBatch(st.tasks, agentMap, st.autonomyPolicy, st.consecutiveFailures)
             if (batch.isEmpty()) {
+                // ERR-10: Before giving up on a blocked DAG, check if a FAILED prerequisite can be auto-repaired by PM
+                val recoverableBlockers = ZeroTouchAutoResumeController.findRecoverableBlockingFailures(st.tasks)
+                if (recoverableBlockers.isNotEmpty()) {
+                    val blocker = recoverableBlockers.first()
+                    val fTask = blocker.failedPrerequisite
+                    val wsFiles = backend.listFiles(projectStore.filesDir)
+                    val brief = PmReplanBrief(
+                        projectId = st.projectId,
+                        failedTask = fTask,
+                        exactError = fTask.lastError.ifBlank { "Prerequisite task failed and blocked downstream Mission Map." },
+                        failureCategory = fTask.failureCategory.ifBlank { FailureCategory.VALIDATION_FAILED.wire },
+                        errorSignature = ErrorSignatureFingerprinter.fingerprint(fTask.lastError, fTask.failureCategory).fingerprint,
+                        trajectorySummary = "Prerequisite ${fTask.id} is FAILED and blocking ${blocker.blockedDownstreamIds.size} downstream task(s).",
+                        directDependents = st.tasks.filter { fTask.id in it.dependsOn && !it.status.isTerminal() }.map { it.id },
+                        transitiveDependents = blocker.blockedDownstreamIds,
+                        workspaceFiles = wsFiles,
+                        supervisorDiagnosis = "Zero-Touch Auto-Resume detected blocked Mission Map caused by failed prerequisite ${fTask.id}.",
+                        extractedContext = ErrorContextDiffExtractor.extract(fTask.lastError),
+                    )
+                    coordinateSupervisorReplanWithPm(
+                        brief = brief,
+                        cfg = cfg,
+                        onEvent = onEvent,
+                    )
+                    continue
+                }
+
                 val blockedMap = TaskScheduler.findBlockedByDependencies(st.tasks)
                 if (blockedMap.isNotEmpty()) {
                     val blockEvents = blockedMap.map { (tid, reason) ->
@@ -414,6 +445,46 @@ class ProjectManagerEngine(
                 break
             }
 
+            // ERR-03: Pre-Dispatch Task Feasibility Preflight Validator
+            val wsFilesForPreflight = backend.listFiles(projectStore.filesDir)
+            var preflightTriggeredReplan = false
+            val preHealedBatchIds = LinkedHashMap<String, AutonomousTask>()
+            for (candidate in batch) {
+                val preflight = TaskFeasibilityPreflightValidator.validateAndPreHeal(
+                    task = candidate,
+                    allTasks = st.tasks,
+                    workspaceFiles = wsFilesForPreflight,
+                    agents = agentMap,
+                )
+                if (preflight.requiresPmReplan && ZeroTouchAutoResumeController.canPmReplan(candidate)) {
+                    val preflightErr = preflight.issues.joinToString("; ") { it.detail }
+                    val brief = PmReplanBrief(
+                        projectId = st.projectId,
+                        failedTask = candidate,
+                        exactError = preflightErr,
+                        failureCategory = FailureCategory.MISSING_DELIVERABLE.wire,
+                        errorSignature = ErrorSignatureFingerprinter.fingerprint(preflightErr, "preflight").fingerprint,
+                        trajectorySummary = "Pre-dispatch feasibility check rejected impossible task before burning worker tokens.",
+                        directDependents = st.tasks.filter { candidate.id in it.dependsOn && !it.status.isTerminal() }.map { it.id },
+                        transitiveDependents = TaskScheduler.findTransitiveDependents(st.tasks, candidate.id),
+                        workspaceFiles = wsFilesForPreflight,
+                        supervisorDiagnosis = "Preflight Validator intercepted impossible task ${candidate.id}: $preflightErr",
+                        extractedContext = ErrorContextDiffExtractor.extract(preflightErr),
+                    )
+                    coordinateSupervisorReplanWithPm(brief = brief, cfg = cfg, onEvent = onEvent)
+                    preflightTriggeredReplan = true
+                    break
+                } else if (preflight.autoFixed) {
+                    preHealedBatchIds[candidate.id] = preflight.task
+                }
+            }
+            if (preflightTriggeredReplan) continue
+            if (preHealedBatchIds.isNotEmpty()) {
+                projectStore.update { cur ->
+                    cur.copy(tasks = cur.tasks.map { t -> preHealedBatchIds[t.id] ?: t })
+                }
+            }
+
             // Mark selected tasks as RUNNING with fresh attempt IDs
             val startedTasks = ArrayList<AutonomousTask>()
             val stRunning = projectStore.update { cur ->
@@ -424,7 +495,7 @@ class ProjectManagerEngine(
                             status = WorkerTaskStatus.RUNNING,
                             attemptId = att,
                             attemptCount = t.attemptCount + 1,
-                            branchName = "aiwb/task-${t.id.lowercase()}",
+                            branchName = "aiwb/task-${t.id.lowercase(Locale.US)}",
                             startedAt = State.nowUtc(),
                             updatedAt = State.nowUtc(),
                         )
@@ -463,10 +534,41 @@ class ProjectManagerEngine(
                             ?: cfg.agentTemplates.firstOrNull { it.enabled }
                             ?: throw ModelError("No enabled worker template available for task '${task.id}'. Enable a worker in Agent Library.")
                         val candidates = resolveWorkerCandidates(agent)
-                        val (provider, profile) = candidates.first()
+                        val routeChoice = LiveCostRoutingCoordinator.selectCandidate(
+                            config = cfg,
+                            task = task,
+                            agentRole = agent.role,
+                            candidates = candidates,
+                            currentProjectCostUsd = stRunning.totalCostUsd(),
+                        )
+                        val escalation = ModelTierEscalator.selectForAttempt(
+                            attemptCount = task.attemptCount,
+                            currentCandidate = routeChoice.provider to routeChoice.profile,
+                            allCandidates = candidates,
+                        )
+                        val provider = escalation.selectedCandidate?.first ?: routeChoice.provider
+                        val profile = escalation.selectedCandidate?.second ?: routeChoice.profile
+                        val advGate = LiveAdversarialReviewGate.evaluateForTask(
+                            config = cfg,
+                            task = task,
+                            authorModelId = profile.modelId,
+                        )
+                        val recalled = crossProjectMemoryStore?.recallLessonsFor("${task.title} ${task.description} ${task.lastError}", limit = 3).orEmpty()
+                        val extraBlocks = mutableListOf<String>()
+                        if (task.extraInstructions.isNotBlank()) extraBlocks.add(task.extraInstructions)
+                        if (recalled.isNotEmpty()) {
+                            val lessonBlock = recalled.joinToString("\n") { "- [Past Lesson: ${it.errorPattern}] ${it.provenFix}" }
+                            extraBlocks.add("CROSS-PROJECT MEMORY:\n$lessonBlock")
+                        }
+                        if (advGate.triggered) {
+                            extraBlocks.add("ADVERSARIAL REVIEW GATE ACTIVE: ${advGate.summary} Verify edge cases, security, and error paths explicitly.")
+                        }
+                        val enrichedTask = if (extraBlocks.isNotEmpty()) {
+                            task.copy(extraInstructions = extraBlocks.joinToString("\n\n"))
+                        } else task
                         workerRuntime.executeTask(
                             state = stRunning,
-                            task = task,
+                            task = enrichedTask,
                             agent = agent,
                             provider = provider,
                             profile = profile,
@@ -583,6 +685,7 @@ class ProjectManagerEngine(
                     }
 
                     else -> {
+                        antiPatternRegistry.recordFromFailure(currentTask, res.error)
                         val intervention = ExecutionSupervisor.diagnoseAndIntervene(
                             task = currentTask,
                             res = res,
@@ -591,6 +694,19 @@ class ProjectManagerEngine(
                             workspaceDir = res.workspace.rootDir,
                         )
                         val workerName = agentMap[currentTask.ownerAgentId]?.name ?: currentTask.ownerAgentId
+                        if (intervention.action in setOf(SupervisorAction.ACCEPT_AFTER_HEAL, SupervisorAction.SELF_HEAL_AND_RETRY, SupervisorAction.REASSIGN_AND_RETRY)) {
+                            runCatching {
+                                crossProjectMemoryStore?.recordLesson(
+                                    EngineeringLesson(
+                                        stack = CiWorkflowGenerator.detectStack(backend.listFiles(projectStore.filesDir)).label,
+                                        errorPattern = res.error.take(120).ifBlank { res.failureCategory.wire },
+                                        rootCause = intervention.diagnosis.take(200),
+                                        provenFix = intervention.resolution.take(240),
+                                        sourceProjectId = latestState.projectId,
+                                    ),
+                                )
+                            }
+                        }
                         val supEvent = ExecutionEvent(
                             id = "EVT-${UUID.randomUUID().toString().take(8)}",
                             projectId = latestState.projectId,
@@ -690,6 +806,23 @@ class ProjectManagerEngine(
                                     )
                                 }
                             }
+                        } else if (intervention.action == SupervisorAction.COORDINATE_WITH_PM && intervention.pmReplanBrief != null) {
+                            gitManager.cleanupWorkspace(res.workspace)
+                            projectStore.update { cur ->
+                                val nextTasks = cur.tasks.map { task ->
+                                    if (task.id == currentTask.id) intervention.updatedTask else task
+                                }
+                                cur.copy(
+                                    tasks = nextTasks,
+                                    events = cur.events + res.events + supEvent,
+                                    usage = cur.usage + res.usageRecords,
+                                )
+                            }
+                            coordinateSupervisorReplanWithPm(
+                                brief = intervention.pmReplanBrief,
+                                cfg = cfg,
+                                onEvent = onEvent,
+                            )
                         } else {
                             gitManager.cleanupWorkspace(res.workspace)
                             val isEscalated = intervention.action == SupervisorAction.ESCALATE_TO_HUMAN
@@ -778,6 +911,129 @@ class ProjectManagerEngine(
         return OrchestrationRunSummary(completed, failed, waitingApprovals, allMergedFiles.distinct(), report)
     }
 
+    /**
+     * Live Supervisor -> Project Manager Mission Map Repair (ERR-06 .. ERR-10, ERR-20).
+     *
+     * Invokes the PM LLM with the exact failure reason, error history, workspace snapshot,
+     * and downstream dependent tasks, applies the surgical Mission Map patch (REPLACE_TASK,
+     * SPLIT_AND_REPLACE, or SKIP_AND_REWIRE), rewires all downstream DAG dependencies,
+     * unblocks paused tasks, and falls back deterministically if the PM LLM is unavailable.
+     */
+    fun coordinateSupervisorReplanWithPm(
+        brief: PmReplanBrief,
+        cfg: GlobalAutonomyConfig = configStore.load(),
+        onEvent: ((ExecutionEvent) -> Unit)? = null,
+    ): MissionPatchApplyResult {
+        val st = projectStore.load()
+        val enabledAgents = cfg.agentTemplates.filter { it.enabled }
+        val enabledSkills = cfg.skills.filter { it.enabled }
+        val existingIds = st.tasks.map { it.id }.toSet()
+        val nextTaskNum = st.tasks.size + 1
+        val maxRetries = st.autonomyPolicy.maxRetriesPerTask
+
+        var pmUsage: UsageRecord? = null
+        val pmPatch: MissionMapPatch? = runCatching {
+            val managerCandidates = resolveManagerCandidates()
+            val prompt = brief.renderPrompt(
+                specMarkdown = st.spec.toMarkdown(),
+                enabledAgents = enabledAgents,
+                antiPatterns = antiPatternRegistry.topConstraints(5),
+                nextTaskNumber = nextTaskNum,
+            )
+            val (resp, _) = gateway.completeWithFailover(
+                candidates = managerCandidates,
+                request = LlmRequest(
+                    projectId = st.projectId,
+                    agentId = "project-manager",
+                    messages = listOf(
+                        LlmMessage(
+                            "system",
+                            "You are the autonomous AI Project Manager repairing a failed Mission Map task reported by the Execution Supervisor. Return STRICT valid JSON only with operation, rationale, and replacement_tasks.",
+                        ),
+                        LlmMessage("user", prompt),
+                    ),
+                    jsonMode = true,
+                ),
+            )
+            pmUsage = resp.usageRecord
+            val parsed = parseManagerJson(resp.content)
+            MissionMapPatchEngine.parsePmPatch(
+                parsed = parsed,
+                failedTask = brief.failedTask,
+                existingIds = existingIds,
+                enabledAgents = enabledAgents,
+                enabledSkills = enabledSkills,
+                nextTaskNum = nextTaskNum,
+                maxRetries = maxRetries,
+            )
+        }.getOrNull()
+
+        val resolvedPatch = pmPatch ?: DeterministicMissionFallbackRepairer.buildFallbackPatch(
+            failedTask = brief.failedTask,
+            error = brief.exactError,
+            workspaceFiles = brief.workspaceFiles,
+            nextTaskNum = nextTaskNum,
+            maxRetries = maxRetries,
+        )
+
+        val applyResult = MissionMapPatchEngine.applyPatch(
+            tasks = st.tasks,
+            failedTaskId = brief.failedTask.id,
+            patch = resolvedPatch,
+        )
+
+        val timelineNarrative = ExplainableHealingTimeline.formatNarrative(
+            taskId = brief.failedTask.id,
+            taskTitle = brief.failedTask.title,
+            error = brief.exactError,
+            supervisorDiagnosis = brief.supervisorDiagnosis,
+            patchSummary = applyResult.summary,
+            resumed = true,
+        )
+
+        val replanEvent = ExecutionEvent(
+            id = "EVT-${UUID.randomUUID().toString().take(8)}",
+            projectId = st.projectId,
+            taskId = brief.failedTask.id,
+            agentId = "project-manager",
+            type = "pm_replan",
+            message = "[PM Auto-Replan] ${applyResult.summary}",
+        )
+        onEvent?.invoke(replanEvent)
+
+        runCatching {
+            observabilityStore?.record(
+                AgentMessage(
+                    missionId = st.projectId,
+                    taskId = brief.failedTask.id,
+                    senderAgentId = "Project Manager",
+                    receiverAgentId = ExecutionSupervisor.AGENT_NAME,
+                    senderRole = "manager",
+                    messageType = AgentMessageType.TASK_UPDATE,
+                    payload = applyResult.summary,
+                ),
+            )
+        }
+
+        val updatedState = projectStore.update { cur ->
+            val nextUsage = pmUsage?.let { cur.usage + it } ?: cur.usage
+            cur.copy(
+                tasks = applyResult.updatedTasks,
+                consecutiveFailures = 0,
+                usage = nextUsage,
+                events = cur.events + replanEvent,
+                conversations = cur.conversations + ChatMessage(
+                    id = "MSG-${UUID.randomUUID().toString().take(8)}",
+                    role = "manager",
+                    content = timelineNarrative,
+                    timestamp = State.nowUtc(),
+                ),
+            )
+        }
+        projectStore.syncMarkdownArtifacts(updatedState, backend)
+        return applyResult
+    }
+
     /** Plans the next wave of tasks based on the approved spec, existing completed tasks, and current workspace files. */
     fun planNextPhase(focusNote: String = ""): List<AutonomousTask> {
         val st = projectStore.load()
@@ -795,6 +1051,11 @@ class ProjectManagerEngine(
             appendLine("Plan the NEXT phase of concrete tasks to finish remaining features of this approved project.")
             appendLine("CRITICAL ANDROID ENVIRONMENT RULE: Workers run on an Android phone with ONLY built-in validators (check-syntax, validate-json, validate-xml, validate-yaml, check-files). NEVER create tasks requiring local ./gradlew, gradle, act, docker, or compiled .apk/.aab files in required_files. For APK builds, create a task to write/verify .github/workflows/build.yml instead.")
             appendLine("Start task IDs at T$nextNum. Do NOT repeat already completed tasks.")
+            val learnedConstraints = antiPatternRegistry.topConstraints(5)
+            if (learnedConstraints.isNotEmpty()) {
+                appendLine("LEARNED FAILURE ANTI-PATTERNS (DO NOT REPEAT):")
+                learnedConstraints.forEach { appendLine("- $it") }
+            }
             if (focusNote.isNotBlank()) appendLine("User focus request: $focusNote")
             appendLine()
             appendLine(st.spec.toMarkdown())
@@ -874,14 +1135,14 @@ class ProjectManagerEngine(
 
     /** Manual control actions from the AI Team monitoring screen. */
     fun pauseTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.PAUSED, revision = it.revision + 1) }
-    fun resumeTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", revision = it.revision + 1) }
+    fun resumeTask(taskId: String) = updateTask(taskId) { it.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", failureCategory = "", errorHistory = emptyList(), pmReplanCount = 0, revision = it.revision + 1) }
 
     fun retryFailedTasks(): ProjectAutonomousState = projectStore.update { st ->
         st.copy(
             consecutiveFailures = 0,
             tasks = st.tasks.map { t ->
                 if (t.status == WorkerTaskStatus.FAILED || t.status == WorkerTaskStatus.PAUSED || (t.status == WorkerTaskStatus.QUEUED && t.lastError.isNotBlank())) {
-                    t.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", failureCategory = "", revision = t.revision + 1, updatedAt = State.nowUtc())
+                    t.copy(status = WorkerTaskStatus.QUEUED, attemptCount = 0, lastError = "", failureCategory = "", errorHistory = emptyList(), pmReplanCount = 0, revision = t.revision + 1, updatedAt = State.nowUtc())
                 } else t
             },
         )

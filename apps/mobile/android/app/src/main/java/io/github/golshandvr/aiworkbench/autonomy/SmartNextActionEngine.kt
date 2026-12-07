@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import java.io.File
 
 /**
@@ -160,7 +162,7 @@ object ProjectReadinessCheck {
                     category = ProblemCategory.QUOTA_AND_BILLING,
                     severity = ProblemSeverity.WARNING,
                     title = "Estimated project budget limit reached",
-                    explanation = "Estimated spend (\$${"%.3f".format(state.totalCostUsd())}) reached your limit (\$${"%.2f".format(state.autonomyPolicy.maxBudgetUsd)}). Workers may pause for approval.",
+                    explanation = "Estimated spend (\$${String.format(Locale.US, "%.3f", state.totalCostUsd())}) reached your limit (\$${String.format(Locale.US, "%.2f", state.autonomyPolicy.maxBudgetUsd)}). Workers may pause for approval.",
                     attemptedAction = "Check project budget",
                     blockerReason = "Budget ceiling reached.",
                     primaryAction = RecoveryAction(RecoveryActionId.OPEN_PROVIDER_SETTINGS, "Adjust Budget Limit", "Update Automation Limits in Settings."),

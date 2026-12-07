@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
@@ -19,6 +21,11 @@ import io.github.golshandvr.aiworkbench.autonomy.ProviderQuotaStatus
 import io.github.golshandvr.aiworkbench.autonomy.ConfigDependencyChecker
 import io.github.golshandvr.aiworkbench.autonomy.DiscoveredModel
 import io.github.golshandvr.aiworkbench.autonomy.ModelDiscoveryService
+import io.github.golshandvr.aiworkbench.autonomy.ArenaCandidateOutcome
+import io.github.golshandvr.aiworkbench.autonomy.LlmMessage
+import io.github.golshandvr.aiworkbench.autonomy.LlmRequest
+import io.github.golshandvr.aiworkbench.autonomy.BilingualDigitNormalizer
+import io.github.golshandvr.aiworkbench.autonomy.ModelArenaEngine
 import io.github.golshandvr.aiworkbench.autonomy.ModelTelemetryAggregator
 import io.github.golshandvr.aiworkbench.autonomy.ModelTestRunner
 import io.github.golshandvr.aiworkbench.autonomy.PricingTier
@@ -79,8 +86,8 @@ class ProvidersSettingsActivity : Activity() {
     }
 
     private fun formatTokens(n: Long): String = when {
-        n >= 1_000_000 -> "%.1fM".format(n / 1_000_000.0)
-        n >= 1_000 -> "%.1fk".format(n / 1_000.0)
+        n >= 1_000_000 -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
+        n >= 1_000 -> String.format(Locale.US, "%.1fk", n / 1_000.0)
         else -> "$n"
     }
 
@@ -117,6 +124,22 @@ class ProvidersSettingsActivity : Activity() {
                 AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update { it.copy(economyMode = !it.economyMode) }
                 render()
             })
+            addView(Ui5.button(
+                this@ProvidersSettingsActivity,
+                "Dynamic Cost-Aware Model Routing: ${if (cfg.dynamicCostRouting) "ON" else "OFF"}",
+                primary = cfg.dynamicCostRouting,
+            ) {
+                AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update { it.copy(dynamicCostRouting = !it.dynamicCostRouting) }
+                render()
+            })
+            addView(Ui5.button(
+                this@ProvidersSettingsActivity,
+                "Dual-Model Adversarial Review Gate: ${if (cfg.adversarialReviewEnabled) "ON" else "OFF"}",
+                primary = cfg.adversarialReviewEnabled,
+            ) {
+                AutonomyRuntimeHolder.configStore(this@ProvidersSettingsActivity).update { it.copy(adversarialReviewEnabled = !it.adversarialReviewEnabled) }
+                render()
+            })
             if (cfg.providers.isNotEmpty() && cfg.modelProfiles.isNotEmpty()) {
                 val pm = cfg.modelProfiles.firstOrNull { it.id == cfg.defaultManagerProfileId } ?: cfg.modelProfiles.first()
                 addView(Ui5.body(
@@ -124,6 +147,9 @@ class ProvidersSettingsActivity : Activity() {
                     "Active default model: ${pm.displayName}. Tip: add a 2nd free API (e.g. Groq or Gemini) so Auto-Failover switches seamlessly on HTTP 429.",
                     color = "text",
                 ))
+                if (cfg.modelProfiles.count { it.enabled } >= 2) {
+                    addView(Ui5.button(this@ProvidersSettingsActivity, "Run Live Model A/B Arena") { openModelArenaDialog(cfg) })
+                }
                 addView(Ui5.button(this@ProvidersSettingsActivity, "Done — Back to Project") { finish() })
             }
         })
@@ -140,7 +166,7 @@ class ProvidersSettingsActivity : Activity() {
                     addView(Ui5.caps(this@ProvidersSettingsActivity, "Model Performance & Reliability"))
                     for (s in stats.take(6)) {
                         val rateStr = if (s.successRatePct >= 0) "${s.successRatePct}% ok (${s.totalCalls} calls · ${s.avgLatencyMs}ms)" else "No live calls yet"
-                        val tokStr = "${formatTokens(s.totalTokens)} tok · \$${"%.4f".format(s.totalCostUsd)} · Probe: ${s.lastTestStatus}"
+                        val tokStr = "${formatTokens(s.totalTokens)} tok · \$${String.format(Locale.US, "%.4f", s.totalCostUsd)} · Probe: ${s.lastTestStatus}"
                         addView(Ui5.body(this@ProvidersSettingsActivity, "• ${s.displayName} (${s.providerName})\n  $rateStr\n  $tokStr", role = "mono", color = "text"))
                     }
                 })
@@ -173,7 +199,7 @@ class ProvidersSettingsActivity : Activity() {
                     append(p.baseUrl)
                     append("\nKey: $hasKey · Today: ${p.quota.requestsToday} req / ${formatTokens(p.quota.tokensToday.toLong())} tok")
                     if (p.quota.creditsRemainingUsd != null) {
-                        append("\nCredits remaining: \$${"%.3f".format(p.quota.creditsRemainingUsd)}")
+                        append("\nCredits remaining: \$${String.format(Locale.US, "%.3f", p.quota.creditsRemainingUsd)}")
                     }
                     if (p.quota.isInCooldown(now)) {
                         val resetInfo = if (p.quota.hasProviderResetTime(now)) {
@@ -249,13 +275,13 @@ class ProvidersSettingsActivity : Activity() {
             val pol = cfg.defaultPolicy
             addView(Ui5.caps(this@ProvidersSettingsActivity, getString(R.string.policy_caps)))
             addView(Ui5.statRow(this@ProvidersSettingsActivity, listOf(
-                pol.level.wire.uppercase() to "AUTONOMY",
+                pol.level.wire.uppercase(Locale.US) to "AUTONOMY",
                 "${pol.maxParallelWorkers}" to "PARALLEL",
-                "\$${"%.2f".format(pol.maxBudgetUsd)}" to "BUDGET CAP",
+                "\$${String.format(Locale.US, "%.2f", pol.maxBudgetUsd)}" to "BUDGET CAP",
             )))
             addView(Ui5.segmentedControl(
                 this@ProvidersSettingsActivity,
-                AutonomyLevel.entries.map { it.wire.uppercase() },
+                AutonomyLevel.entries.map { it.wire.uppercase(Locale.US) },
                 AutonomyLevel.entries.indexOf(pol.level),
             ) { idx ->
                 val lvl = AutonomyLevel.entries[idx]
@@ -348,9 +374,9 @@ class ProvidersSettingsActivity : Activity() {
             addView(parWrap); addView(budWrap); addView(retWrap)
         }
         Ui5.sheetDialog(this, "Automation Limits", box, "Save", {
-            val par = parIn.text.toString().toIntOrNull()?.coerceIn(1, 4) ?: pol.maxParallelWorkers
-            val bud = budIn.text.toString().toDoubleOrNull()?.coerceAtLeast(0.0) ?: pol.maxBudgetUsd
-            val ret = retIn.text.toString().toIntOrNull()?.coerceIn(0, 5) ?: pol.maxRetriesPerTask
+            val par = BilingualDigitNormalizer.normalize(parIn.text.toString()).trim().toIntOrNull()?.coerceIn(1, 4) ?: pol.maxParallelWorkers
+            val bud = BilingualDigitNormalizer.normalize(budIn.text.toString()).trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: pol.maxBudgetUsd
+            val ret = BilingualDigitNormalizer.normalize(retIn.text.toString()).trim().toIntOrNull()?.coerceIn(0, 5) ?: pol.maxRetriesPerTask
             AutonomyRuntimeHolder.configStore(this).update { cfg ->
                 cfg.copy(defaultPolicy = cfg.defaultPolicy.copy(maxParallelWorkers = par, maxBudgetUsd = bud, maxRetriesPerTask = ret))
             }
@@ -584,6 +610,46 @@ class ProvidersSettingsActivity : Activity() {
         render()
     }
 
+    private fun openModelArenaDialog(cfg: io.github.golshandvr.aiworkbench.autonomy.GlobalAutonomyConfig) {
+        val enabled = cfg.modelProfiles.filter { it.enabled }
+        if (enabled.size < 2) {
+            Toast.makeText(this, "Enable at least 2 models to run A/B Arena", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val promptIn = Ui5.input(this, "Test prompt to compare top 2 enabled models", "Write a 5-line Kotlin function to safely parse an ISO-8601 UTC timestamp.", minLines = 3)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui5.body(this@ProvidersSettingsActivity, "Comparing: ${enabled[0].displayName} vs ${enabled[1].displayName}", color = "text"))
+            addView(promptIn)
+        }
+        Ui5.sheetDialog(this, "Live Model A/B Arena", box, "Run A/B Test", {
+            val prompt = promptIn.text.toString().trim().ifEmpty { "Reply with a concise Kotlin hello world." }
+            val provMap = cfg.providers.associateBy { it.id }
+            val pA = provMap[enabled[0].providerId] ?: return@sheetDialog
+            val pB = provMap[enabled[1].providerId] ?: return@sheetDialog
+            testLoader.start("Running A/B Arena: ${enabled[0].displayName} vs ${enabled[1].displayName}…")
+            executor.execute {
+                val gw = LlmGateway(secrets = AutonomyRuntimeHolder.secretVault(this), maxRetries = 0)
+                fun probe(prov: ProviderConnection, prof: ModelProfile): ArenaCandidateOutcome {
+                    val t0 = System.currentTimeMillis()
+                    return runCatching {
+                        val r = gw.complete(prov, prof.copy(maxTokens = 256), LlmRequest("arena", messages = listOf(LlmMessage("user", prompt)), readTimeoutMs = 20_000))
+                        val dt = System.currentTimeMillis() - t0
+                        ArenaCandidateOutcome(prof.id, prof.displayName, r.content.isNotBlank(), 0, dt, r.inputTokens + r.outputTokens, r.usageRecord?.estimatedCostUsd ?: 0.0, r.content.take(120))
+                    }.getOrElse { e ->
+                        ArenaCandidateOutcome(prof.id, prof.displayName, false, 0, System.currentTimeMillis() - t0, 0, 0.0, e.message ?: "failed")
+                    }
+                }
+                val report = ModelArenaEngine.compare("LIVE-AB", probe(pA, enabled[0]), probe(pB, enabled[1]))
+                main.post {
+                    testLoader.stop()
+                    if (isFinishing || isDestroyed) return@post
+                    Ui5.sheetDialog(this, "A/B Arena Results", Ui5.markdownView(this, report.toMarkdown()), "Close")
+                }
+            }
+        }, "Cancel")
+    }
+
     private fun testSingleModel(profile: ModelProfile) {
         val cfg = AutonomyRuntimeHolder.configStore(this).load()
         val prov = cfg.providers.firstOrNull { it.id == profile.providerId } ?: return
@@ -604,7 +670,7 @@ class ProvidersSettingsActivity : Activity() {
                 if (isFinishing || isDestroyed) return@post
                 outcome.fold(
                     onSuccess = { report ->
-                        val msg = "Status: ${report.status.wire.uppercase()}\nError Class: ${report.errorClass.wire}\nLatency: ${report.durationMs}ms\nTokens: ${report.inputTokens} in / ${report.outputTokens} out\nEvidence: ${report.evidence}"
+                        val msg = "Status: ${report.status.wire.uppercase(Locale.US)}\nError Class: ${report.errorClass.wire}\nLatency: ${report.durationMs}ms\nTokens: ${report.inputTokens} in / ${report.outputTokens} out\nEvidence: ${report.evidence}"
                         Ui5.sheetDialog(this, "Model Test — ${profile.displayName}", Ui5.body(this, msg, role = "mono", color = "text"), "OK")
                     },
                     onFailure = { e ->

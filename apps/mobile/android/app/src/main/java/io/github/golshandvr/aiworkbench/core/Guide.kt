@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * Guided loop without dead ends on the phone (port of desktop `aiwb/v2/guide.py`, roadmap 3.5.0 / mobile 1.0.0).
  *
@@ -418,7 +420,7 @@ class Guide(val project: Project, val github: ((owner: String, repo: String) -> 
             "reject_review" -> Outcome("$ref needs changes → ${p.reviewTask(ref, false, i("note")).first}.")
             "review_prompt" -> Outcome("Review prompt ready for a reviewer AI (its answer is advice; you decide).", Prompts.review(p.state(), ref))
             "record_validation" -> {
-                val r = when (i("result").lowercase()) {
+                val r = when (i("result").lowercase(Locale.US)) {
                     "passed", "pass", "ok", "yes", "green", "success", "y" -> "passed"
                     "failed", "fail", "no", "red", "failure", "n" -> "failed"
                     else -> throw ModelError("result must be 'passed' or 'failed' (or use the 'passed' / 'failed' buttons)")

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -22,7 +24,7 @@ enum class PricingTier(val wire: String, val label: String) {
     ;
 
     companion object {
-        fun parse(raw: String): PricingTier = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNKNOWN
+        fun parse(raw: String): PricingTier = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNKNOWN
     }
 }
 
@@ -33,7 +35,7 @@ enum class CatalogAvailability(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): CatalogAvailability = entries.firstOrNull { it.wire == raw.lowercase() } ?: AVAILABLE
+        fun parse(raw: String): CatalogAvailability = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: AVAILABLE
     }
 }
 
@@ -153,9 +155,9 @@ class OpenAiCompatibleDiscoveryAdapter : ProviderDiscoveryAdapter {
 
                 val (tier, conf, limits, src) = classifyPricing(id, provider.baseUrl, promptPrice, compPrice)
                 val arch = Json.obj(obj["architecture"])
-                val modality = Json.str(arch["modality"]).lowercase()
+                val modality = Json.str(arch["modality"]).lowercase(Locale.US)
                 val advVision = if (modality.contains("image")) CapabilityState.SUPPORTED else CapabilityState.UNKNOWN
-                val supportedParams = Json.strs(obj["supported_parameters"]).map { it.lowercase() }
+                val supportedParams = Json.strs(obj["supported_parameters"]).map { it.lowercase(Locale.US) }
                 val advTools = if ("tools" in supportedParams) CapabilityState.SUPPORTED else CapabilityState.UNKNOWN
                 val advJson = if ("response_format" in supportedParams || "structured_outputs" in supportedParams) CapabilityState.SUPPORTED else CapabilityState.UNKNOWN
 
@@ -196,8 +198,8 @@ class OpenAiCompatibleDiscoveryAdapter : ProviderDiscoveryAdapter {
     private data class PricingMeta(val tier: PricingTier, val conf: KnowledgeConfidence, val limits: String, val source: String)
 
     private fun classifyPricing(id: String, baseUrl: String, inPrice: Double?, outPrice: Double?): PricingMeta {
-        val lowerId = id.lowercase()
-        val lowerUrl = baseUrl.lowercase()
+        val lowerId = id.lowercase(Locale.US)
+        val lowerUrl = baseUrl.lowercase(Locale.US)
         if (lowerUrl.contains("127.0.0.1") || lowerUrl.contains("localhost") || lowerUrl.contains("192.168.") || lowerUrl.contains("11434")) {
             return PricingMeta(PricingTier.FREE, KnowledgeConfidence.HIGH, "Local runtime (limited by device/LAN hardware)", "local_endpoint")
         }
@@ -396,7 +398,7 @@ enum class ModelTestKind(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): ModelTestKind = entries.firstOrNull { it.wire == raw.lowercase() } ?: TEXT_GENERATION
+        fun parse(raw: String): ModelTestKind = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: TEXT_GENERATION
     }
 }
 
@@ -409,7 +411,7 @@ enum class ModelTestStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): ModelTestStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: NOT_TESTED
+        fun parse(raw: String): ModelTestStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: NOT_TESTED
     }
 }
 
@@ -430,13 +432,13 @@ enum class ModelTestErrorClass(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): ModelTestErrorClass = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNKNOWN
+        fun parse(raw: String): ModelTestErrorClass = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNKNOWN
     }
 }
 
 object ModelErrorClassifier {
     fun classifyHttp(code: Int, rawBody: String): ModelTestErrorClass {
-        val lower = rawBody.lowercase()
+        val lower = rawBody.lowercase(Locale.US)
         return when {
             code == 401 -> ModelTestErrorClass.AUTH_ERROR
             code == 403 -> ModelTestErrorClass.PERMISSION_DENIED
@@ -454,7 +456,7 @@ object ModelErrorClassifier {
 
     fun fromLlmException(e: LlmException): ModelTestErrorClass {
         if (e.httpCode > 0) return classifyHttp(e.httpCode, e.message.orEmpty())
-        val lower = e.message.orEmpty().lowercase()
+        val lower = e.message.orEmpty().lowercase(Locale.US)
         return when (e.kind) {
             LlmErrorKind.AUTH_FAILED -> ModelTestErrorClass.AUTH_ERROR
             LlmErrorKind.RATE_LIMITED -> ModelTestErrorClass.RATE_LIMITED

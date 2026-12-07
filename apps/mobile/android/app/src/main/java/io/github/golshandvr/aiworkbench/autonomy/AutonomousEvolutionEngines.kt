@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -73,7 +75,7 @@ object OvernightSprintPlanner {
         if (policy.requireWifi && !isWifi) return false to "Waiting for Wi-Fi connection."
         if (policy.requireCharging && !isCharging) return false to "Waiting for device charger."
         if (currentProjectCostUsd >= policy.maxNightlyBudgetUsd) {
-            return false to "Nightly budget cap (\$${"%.2f".format(policy.maxNightlyBudgetUsd)}) reached."
+            return false to "Nightly budget cap (\$${String.format(Locale.US, "%.2f", policy.maxNightlyBudgetUsd)}) reached."
         }
         return true to "All overnight sprint constraints satisfied (branch: ${policy.sprintBranch})."
     }
@@ -88,7 +90,7 @@ object OvernightSprintPlanner {
             appendLine("- **Progress:** $done / ${state.tasks.size} tasks accepted ($failed failed)")
             appendLine("- **Supervisor Auto-Heals:** $heals")
             appendLine("- **Commits Recorded:** ${state.commits.size}")
-            appendLine("- **Estimated Spend:** \$${"%.4f".format(state.totalCostUsd())} / \$${"%.2f".format(policy.maxNightlyBudgetUsd)}")
+            appendLine("- **Estimated Spend:** \$${String.format(Locale.US, "%.4f", state.totalCostUsd())} / \$${String.format(Locale.US, "%.2f", policy.maxNightlyBudgetUsd)}")
         }.trimEnd()
     }
 }
@@ -155,11 +157,11 @@ class CrossProjectMemoryStore(private val file: File) {
     }
 
     fun recallLessonsFor(contextText: String, limit: Int = 5): List<EngineeringLesson> {
-        val lower = contextText.lowercase()
+        val lower = contextText.lowercase(Locale.US)
         val tokens = lower.split(Regex("[^a-z0-9_.-]+")).filter { it.length >= 4 }.toSet()
         return loadAll()
             .map { les ->
-                val target = "${les.stack} ${les.errorPattern} ${les.rootCause}".lowercase()
+                val target = "${les.stack} ${les.errorPattern} ${les.rootCause}".lowercase(Locale.US)
                 val score = tokens.count { it in target }
                 les to score
             }

@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -60,7 +62,7 @@ data class ProviderQuotaStatus(
             return "QUOTA $remainingRequests/$limitRequests" to "ok"
         }
         if (creditsRemainingUsd != null) {
-            return "CREDITS \$${"%.2f".format(creditsRemainingUsd)}" to "ok"
+            return "CREDITS \$${String.format(Locale.US, "%.2f", creditsRemainingUsd)}" to "ok"
         }
         return if (requestsToday > 0) "$requestsToday REQ TODAY" to "ok" else "READY" to "muted"
     }
@@ -109,7 +111,7 @@ object QuotaParser {
         nowMs: Long = System.currentTimeMillis(),
     ): ProviderQuotaStatus {
         val headers = LinkedHashMap<String, String>()
-        for ((k, v) in httpHeaders) headers[k.lowercase()] = v.trim()
+        for ((k, v) in httpHeaders) headers[k.lowercase(Locale.US)] = v.trim()
 
         // Also parse OpenRouter-style JSON error metadata.headers
         if (rawBody.trimStart().startsWith("{")) {
@@ -120,7 +122,7 @@ object QuotaParser {
                 val metaHeaders = Json.obj(meta["headers"])
                 for ((k, v) in metaHeaders) {
                     val s = Json.str(v).ifEmpty { v?.toString().orEmpty() }
-                    if (s.isNotEmpty()) headers[k.lowercase()] = s.trim()
+                    if (s.isNotEmpty()) headers[k.lowercase(Locale.US)] = s.trim()
                 }
             }
         }
@@ -199,7 +201,7 @@ object QuotaParser {
     }
 
     fun isDailyOrHardQuota429(rawBody: String): Boolean {
-        val lower = rawBody.lowercase()
+        val lower = rawBody.lowercase(Locale.US)
         return lower.contains("per-day") || lower.contains("daily") ||
             lower.contains("add 10 credits") || lower.contains("quota exceeded") ||
             lower.contains("insufficient_quota")
@@ -239,7 +241,7 @@ object QuotaParser {
         }
         // Parse ISO-8601 UTC timestamps (e.g. Anthropic 'anthropic-ratelimit-requests-reset': 2026-12-06T18:30:00Z)
         if (s.contains("T") && (s.endsWith("Z") || s.endsWith("z"))) {
-            val cleanIso = s.replace(Regex("\\.\\d+(?=[Zz]$)"), "").uppercase()
+            val cleanIso = s.replace(Regex("\\.\\d+(?=[Zz]$)"), "").uppercase(Locale.US)
             val parsed = runCatching {
                 java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
@@ -249,7 +251,7 @@ object QuotaParser {
         }
         // Parse compact durations like "12s", "5m30s", "2h"
         var addMs = 0L
-        Regex("""(\d+)(ms|s|m|h)""").findAll(s.lowercase()).forEach { m ->
+        Regex("""(\d+)(ms|s|m|h)""").findAll(s.lowercase(Locale.US)).forEach { m ->
             val v = m.groupValues[1].toLongOrNull() ?: 0L
             addMs += when (m.groupValues[2]) {
                 "ms" -> v

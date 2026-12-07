@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 /**
  * GitHub blue nodes on the phone (roadmap 4.5.0 / mobile 1.6.0, flowchart F3, F22–F24).
  *
@@ -18,7 +20,7 @@ object Repo {
 
     fun projectBranch(st: Obj): String {
         val raw = Json.str(Json.obj(Json.obj(st["settings"])["brief"])["name"]).ifEmpty { Json.str(st["project_id"]) }.ifEmpty { "project" }
-        val slug = raw.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').take(40).trim('-').ifEmpty { "project" }
+        val slug = raw.lowercase(Locale.US).replace(Regex("[^a-z0-9-]+"), "-").trim('-').take(40).trim('-').ifEmpty { "project" }
         return "aiwb/$slug"
     }
 
@@ -67,7 +69,7 @@ object Repo {
 
     /** F22 (manual): the user committed the integrated files and records the commit SHA. */
     fun recordSave(store: ProjectStore, commitSha: String): Obj = store.transaction("GitHub save") { s ->
-        val sha = commitSha.trim().lowercase()
+        val sha = commitSha.trim().lowercase(Locale.US)
         if (!SHA.matches(sha)) throw ModelError("the commit SHA is required (hex)")
         val repo = info(s)
         if (Json.str(repo["full_name"]).isEmpty()) throw ModelError("connect a repository first (F3)")

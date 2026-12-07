@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 /**
  * Live Model Performance & Reliability Telemetry Aggregator (v5.5.0).
  *
@@ -39,7 +41,7 @@ object ModelTelemetryAggregator {
             val avgMs = if (total > 0) recs.sumOf { it.latencyMs } / total else 0L
             val tokens = recs.sumOf { it.inputTokens.toLong() + it.outputTokens.toLong() }
             val cost = recs.sumOf { it.estimatedCostUsd }
-            val lastTest = latestTestByProfile[prof.id]?.status?.wire?.uppercase() ?: "UNTESTED"
+            val lastTest = latestTestByProfile[prof.id]?.status?.wire?.uppercase(Locale.US) ?: "UNTESTED"
             ModelTelemetrySummary(
                 profileId = prof.id,
                 displayName = prof.displayName,

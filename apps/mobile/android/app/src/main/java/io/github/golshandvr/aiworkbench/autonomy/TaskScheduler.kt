@@ -3,9 +3,10 @@ package io.github.golshandvr.aiworkbench.autonomy
 /**
  * Dependency-aware DAG Task Scheduler (ADR-010).
  *
- * Enforces prerequisite ordering, detects dependency cycles, prioritizes ready work,
- * bounds parallel worker execution for mobile hardware, enforces retry limits and
- * circuit breakers, and guards against stale attempt writes.
+ * Enforces prerequisite ordering, detects dependency cycles, computes transitive
+ * downstream impact, prioritizes ready work, bounds parallel worker execution for
+ * mobile hardware, enforces retry limits and circuit breakers, and guards against
+ * stale attempt writes.
  */
 object TaskScheduler {
 
@@ -40,6 +41,27 @@ object TaskScheduler {
         }
         return if (visited == tasks.size) emptyList()
         else inDegree.filterValues { it > 0 }.keys.sorted()
+    }
+
+    /**
+     * Returns all direct and transitive downstream task IDs that depend on [rootTaskId],
+     * excluding terminal ACCEPTED/CANCELLED tasks.
+     */
+    fun findTransitiveDependents(tasks: List<AutonomousTask>, rootTaskId: String): List<String> {
+        val result = LinkedHashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.addLast(rootTaskId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (t in tasks) {
+                if (t.id == rootTaskId || t.id in result || t.status.isTerminal()) continue
+                if (current in t.dependsOn) {
+                    result.add(t.id)
+                    queue.addLast(t.id)
+                }
+            }
+        }
+        return result.toList()
     }
 
     /** True iff every prerequisite task exists and has reached ACCEPTED status. */

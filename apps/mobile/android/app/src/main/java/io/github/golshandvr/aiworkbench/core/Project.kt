@@ -13,6 +13,10 @@ import java.util.TimeZone
  * pastes answers; every state change is an explicit user action.
  */
 class Project(val store: ProjectStore) {
+    @Suppress("UNCHECKED_CAST")
+    private fun asObjOrNull(v: Any?): Obj? =
+        if (v is MutableMap<*, *> && v.keys.all { it is String }) v as Obj else null
+
 
     data class Routed(val kind: String, val message: String, val ref: String = "", val prompt: String = "")
 
@@ -26,7 +30,7 @@ class Project(val store: ProjectStore) {
             val agents = State.coll(s, "agents")
             for ((id, tpl) in TEMPLATES) {
                 if (id in agents) continue
-                agents[id] = agent(linkedMapOf<String, Any?>("agent_id" to id).also { it.putAll(StrictJson.copy(tpl) as Obj) }
+                agents[id] = agent(linkedMapOf<String, Any?>("agent_id" to id).also { it.putAll((asObjOrNull(StrictJson.copy(tpl)) ?: linkedMapOf())) }
                     .also { it["template_id"] = "$id@1" })
                 added.add(id)
             }
@@ -82,7 +86,7 @@ class Project(val store: ProjectStore) {
         return text
     }
 
-    fun charter(): Obj? = Json.obj(state()["settings"])["charter"] as? Obj
+    fun charter(): Obj? = asObjOrNull(Json.obj(state()["settings"])["charter"])
 
     fun charterStartPrompt(agentId: String): String {
         val ch = charter() ?: throw ModelError("no accepted Project Charter yet")
@@ -472,7 +476,7 @@ class Project(val store: ProjectStore) {
                 "base_state_revision" to Json.int(s["state_revision"]).toLong(), "base_revision" to "", "response_ids" to ArrayList<Any?>(),
                 "created_at" to now, "updated_at" to now, "legacy" to false)
             task["active_attempt_id"] = attId
-            val pa = attempts[prev] as? Obj
+            val pa = asObjOrNull(attempts[prev])
             if (pa != null && pa["status"] !in setOf("accepted", "rejected", "abandoned", "stale")) moveAttempt(s, prev, "stale", "superseded by $attId")
             State.emit(s, "attempt_created", "attempt_id" to attId, "task_id" to taskId, "kind" to "handoff")
             if (task["status"] in setOf("ready", "needs_decision", "in_review", "validation_pending")) {
@@ -712,7 +716,7 @@ class Project(val store: ProjectStore) {
         if (target !in HANDOFF_FLOW[Json.str(h["status"])].orEmpty()) throw ModelError("handoff cannot go from '${h["status"]}' to '$target'")
         h["status"] = target
         h["resolution"] = linkedMapOf<String, Any?>("accepted" to accept, "reason" to reason.take(2000), "at" to State.nowUtc())
-        val att = State.coll(s, "attempts")[h["attempt_id"]] as? Obj
+        val att = asObjOrNull(State.coll(s, "attempts")[h["attempt_id"]])
         if (att != null && att["status"] in setOf("parsed", "reconciliation_required", "ready_for_review", "stale")) {
             if (att["status"] in setOf("parsed", "reconciliation_required") && accept) att["status"] = "ready_for_review"
             if (att["status"] == "parsed" && !accept) att["status"] = "rejected"
@@ -857,7 +861,7 @@ class Project(val store: ProjectStore) {
         d["approved_by"] = "user"; d["approved_at"] = State.nowUtc(); d["updated_at"] = State.nowUtc()
         State.emit(s, "decision_" + d["status"], "decision_id" to decisionId)
         if (accept) for (tid in Json.strs(d["affected_task_ids"])) {
-            val t = State.coll(s, "tasks")[tid] as? Obj ?: continue
+            val t = asObjOrNull(State.coll(s, "tasks")[tid]) ?: continue
             if (t["status"] == "needs_decision") {
                 val new = if (Json.str(t["active_attempt_id"]).isNotEmpty()) "in_progress" else State.readiness(t, State.coll(s, "tasks")).first
                 State.emit(s, "task_status", "task_id" to tid, "old" to "needs_decision", "new" to new, "why" to "decision $decisionId")
@@ -892,7 +896,7 @@ class Project(val store: ProjectStore) {
             val v = State.require(s, "versions", versionId)
             val cur = Json.str(v["status"])
             if (status !in VERSION_FLOW[cur].orEmpty()) throw ModelError("$versionId cannot go from $cur to $status")
-            if (commitSha.isNotBlank()) { if (!SHA.matches(commitSha.lowercase())) throw ModelError("commit_sha must be a hex hash"); v["commit_sha"] = commitSha.trim() }
+            if (commitSha.isNotBlank()) { if (!SHA.matches(commitSha.lowercase(Locale.US))) throw ModelError("commit_sha must be a hex hash"); v["commit_sha"] = commitSha.trim() }
             if (tag.isNotBlank()) v["tag"] = tag.trim().take(300)
             if (runId.isNotBlank()) v["run_id"] = runId.trim().take(300)
             if (status in setOf("local", "tagged") && Json.str(v["commit_sha"]).isEmpty()) throw ModelError("$status needs the commit SHA it points to")
@@ -1012,7 +1016,7 @@ class Project(val store: ProjectStore) {
         }
 
         fun sha256(text: String): String =
-            MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { String.format(Locale.US, "%02x", it) }
 
         private fun opTaskRefs(op: Map<*, *>): List<String> =
             (listOf(op["task_id"]) + (op["depends_on_refs"] as? List<*>).orEmpty() + listOf(op["depends_on_task_id"]))

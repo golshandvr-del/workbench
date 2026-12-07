@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -19,7 +21,7 @@ enum class CapabilityState(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): CapabilityState = entries.firstOrNull { it.wire == raw.lowercase() } ?: UNKNOWN
+        fun parse(raw: String): CapabilityState = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: UNKNOWN
     }
 }
 
@@ -176,7 +178,7 @@ enum class AssistanceCategory(val wire: String, val label: String) {
     ;
 
     companion object {
-        fun parse(raw: String): AssistanceCategory = entries.firstOrNull { it.wire == raw.lowercase() } ?: OTHER
+        fun parse(raw: String): AssistanceCategory = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: OTHER
     }
 }
 
@@ -199,7 +201,7 @@ enum class AssistanceStatus(val wire: String) {
     ;
 
     companion object {
-        fun parse(raw: String): AssistanceStatus = entries.firstOrNull { it.wire == raw.lowercase() } ?: PENDING
+        fun parse(raw: String): AssistanceStatus = entries.firstOrNull { it.wire == raw.lowercase(Locale.US) } ?: PENDING
     }
 }
 

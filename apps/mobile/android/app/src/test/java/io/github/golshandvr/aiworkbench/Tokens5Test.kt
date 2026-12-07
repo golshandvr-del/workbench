@@ -14,7 +14,7 @@ import java.io.File
  * this test keeps [Tokens5] equal to the same JSON, so both apps share one palette, type scale, geometry and rail.
  */
 class Tokens5Test {
-    private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
+    private fun JSONObject.jsonKeys(): Set<String> = keys().asSequence().toSet()
 
     private fun json(): JSONObject {
         var dir: File? = File("").absoluteFile
@@ -24,11 +24,11 @@ class Tokens5Test {
 
     @Test fun palettesEqualDesktop() {
         val p = json().getJSONObject("palettes")
-        assertEquals(p.keySet(), Tokens5.PALETTES.keys)
+        assertEquals(p.jsonKeys(), Tokens5.PALETTES.keys)
         for (theme in Tokens5.THEMES) {
             val want = p.getJSONObject(theme)
             val have = Tokens5.PALETTES.getValue(theme)
-            assertEquals(theme, want.keySet(), have.keys)
+            assertEquals(theme, want.jsonKeys(), have.keys)
             for (role in have.keys) assertEquals("$theme.$role", want.getString(role), Tokens5.hex(have.getValue(role)))
         }
     }
@@ -44,14 +44,14 @@ class Tokens5Test {
     @Test fun typeGeometryMotionEqualDesktop() {
         val d = json()
         val type = d.getJSONObject("type")
-        assertEquals(type.keySet(), Tokens5.TYPE.keys)
+        assertEquals(type.jsonKeys(), Tokens5.TYPE.keys)
         for ((k, t) in Tokens5.TYPE) {
             val o = type.getJSONObject(k)
             assertEquals(k, Tokens5.Type(o.getString("kind"), o.getInt("pt"), o.getString("weight")), t)
         }
         for ((name, map) in listOf("geometry" to Tokens5.GEOMETRY, "motion" to Tokens5.MOTION)) {
             val o = d.getJSONObject(name)
-            assertEquals(name, o.keySet(), map.keys)
+            assertEquals(name, o.jsonKeys(), map.keys)
             for ((k, v) in map) assertEquals("$name.$k", o.getInt(k), v)
         }
     }

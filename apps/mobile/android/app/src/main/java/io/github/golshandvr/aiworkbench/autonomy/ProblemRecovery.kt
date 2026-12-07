@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.ModelError
 import java.io.IOException
 import java.util.UUID
@@ -85,7 +87,7 @@ data class UserFacingProblem(
     val projectId: String = "",
     val taskId: String = "",
     val agentId: String = "",
-    val diagnosticId: String = "DIAG-${UUID.randomUUID().toString().take(8).uppercase()}",
+    val diagnosticId: String = "DIAG-${UUID.randomUUID().toString().take(8).uppercase(Locale.US)}",
 )
 
 object ProblemClassifier {
@@ -99,7 +101,7 @@ object ProblemClassifier {
         quotaResetMs: Long = 0L,
     ): UserFacingProblem {
         val raw = error.message.orEmpty().ifBlank { error.javaClass.simpleName }
-        val lower = raw.lowercase()
+        val lower = raw.lowercase(Locale.US)
 
         if (error is LlmException) {
             return fromLlmException(error, attemptedAction, projectId, taskId, agentId, quotaResetMs)
@@ -245,6 +247,38 @@ object ProblemClassifier {
             )
         }
 
+        // GitHub Actions / Workflow Dispatch / PAT Scope forensic classification (CICD-06)
+        val isGitHubContext = attemptedAction.contains("github", ignoreCase = true) ||
+            attemptedAction.contains("workflow", ignoreCase = true) ||
+            lower.contains("github") || lower.contains("workflow_dispatch") ||
+            lower.contains("/actions/workflows/") || lower.contains("github token")
+        if (isGitHubContext) {
+            val diag = GitHubErrorForensicClassifier.classify(raw)
+            return UserFacingProblem(
+                code = "GH_${diag.kind.wire.uppercase(Locale.US)}",
+                category = ProblemCategory.WORKSPACE_AND_GIT,
+                severity = if (diag.autoRecoverable) ProblemSeverity.RECOVERABLE_ERROR else ProblemSeverity.BLOCKING_ERROR,
+                title = diag.title,
+                explanation = diag.plainCause,
+                attemptedAction = attemptedAction,
+                blockerReason = diag.plainCause,
+                likelyCause = diag.recommendedFix,
+                retryable = diag.autoRecoverable,
+                primaryAction = RecoveryAction(
+                    id = RecoveryActionId.OPEN_EVENTS_TAB,
+                    label = "Inspect Event Logs",
+                    description = diag.recommendedFix,
+                ),
+                alternativeActions = listOf(
+                    RecoveryAction(RecoveryActionId.RUN_HEALTH_AUDIT, "Run Project Health Audit", "Check workflow YAML, branch sync, and token configuration."),
+                ),
+                technicalDetails = "${error.javaClass.simpleName}: $raw",
+                projectId = projectId,
+                taskId = taskId,
+                agentId = agentId,
+            )
+        }
+
         return UserFacingProblem(
             code = "UNEXPECTED_ERROR",
             category = ProblemCategory.AGENT_AND_AUTOMATION,
@@ -279,7 +313,7 @@ object ProblemClassifier {
         quotaResetMs: Long = 0L,
     ): UserFacingProblem {
         val raw = error.message.orEmpty()
-        val lower = raw.lowercase()
+        val lower = raw.lowercase(Locale.US)
 
         // Detect tool-calling incompatibility explicitly
         if (lower.contains("tool") && (lower.contains("not support") || lower.contains("unsupported") || lower.contains("does not support"))) {
@@ -610,7 +644,7 @@ object ProblemClassifier {
             )
 
             FailureCategory.PROVIDER_ERROR -> {
-                val lower = detail.lowercase()
+                val lower = detail.lowercase(Locale.US)
                 val kind = when {
                     lower.contains("401") || lower.contains("403") || lower.contains("auth") -> LlmErrorKind.AUTH_FAILED
                     lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") -> LlmErrorKind.RATE_LIMITED

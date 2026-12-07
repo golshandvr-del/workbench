@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.core
 
+import java.util.Locale
+
 import java.security.MessageDigest
 
 /**
@@ -20,7 +22,7 @@ object ProjectBundle {
     data class Plan(val kind: String, val safe: Boolean, val localRevision: Int, val bundleRevision: Int, val message: String)
 
     fun sha256Hex(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { String.format(Locale.US, "%02x", it) }
 
     fun export(state: Obj, name: String = "", app: String = MOBILE_APP, version: String = ""): Obj {
         val st = LinkedHashMap<String, Any?>()

@@ -92,7 +92,7 @@ object StrictJson {
                 '\t' -> sb.append("\\t")
                 '\b' -> sb.append("\\b")
                 '\u000c' -> sb.append("\\f")
-                else -> if (c < ' ') sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+                else -> if (c < ' ') sb.append(String.format(Locale.US, "\\u%04x", c.code)) else sb.append(c)
             }
         }
         sb.append('"')

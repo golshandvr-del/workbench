@@ -1,5 +1,9 @@
 package io.github.golshandvr.aiworkbench
 
+import io.github.golshandvr.aiworkbench.autonomy.BilingualDigitNormalizer
+
+import java.util.Locale
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -342,7 +346,7 @@ class StandaloneActivity : Activity() {
     private fun Json(v: Any?): String = (v as? String).orEmpty()
 
     private fun safeId(raw: String): String =
-        raw.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-', '.').take(60)
+        raw.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9._-]+"), "-").trim('-', '.').take(60)
 
     /**
      * BF-074: write the export into the file the user just created. If it cannot be built (the project is gone) or the
@@ -355,7 +359,7 @@ class StandaloneActivity : Activity() {
             exportProjectId = null
             say(done)
         } catch (e: Exception) {
-            try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { }
+            try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (cleanupErr: Exception) { android.util.Log.w("StandaloneActivity", "Cleanup of partial export URI failed", cleanupErr) }
             say(getString(R.string.standalone_export_interrupted))
         }
     }
@@ -387,7 +391,7 @@ class StandaloneActivity : Activity() {
         AlertDialog.Builder(this).setTitle(R.string.standalone_settings).setView(box)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 guard {
-                    p.setMaxParallelChats(chats.text.toString().trim().toIntOrNull() ?: error("1–12"))
+                    p.setMaxParallelChats(BilingualDigitNormalizer.normalize(chats.text.toString()).trim().toIntOrNull() ?: error("1–12"))
                     if (goal.text.isNotBlank()) p.setGoal(goal.text.toString())
                     render(getString(R.string.standalone_saved))
                 }

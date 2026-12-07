@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench
 
+import java.util.Locale
+
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -122,7 +124,7 @@ class MissionMapView(context: Context) : View(context) {
             val x = l.colX[i] - Tokens5.GEOMETRY.getValue("col_gap") / 2f
             canvas.drawLine(x, l.top - 16f, x, l.height - 12f, stroke)
             text.color = if (c["kind"] == "version") tok("version") else tok("text_dim")
-            val label = Json.str(c["label"]).let { if (c["kind"] == "version") "V$it" else it.uppercase() }
+            val label = Json.str(c["label"]).let { if (c["kind"] == "version") "V$it" else it.uppercase(Locale.US) }
             canvas.drawText(label, l.colX[i], l.top - 24f, text)
         }
         stroke.pathEffect = null

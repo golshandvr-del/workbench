@@ -64,7 +64,7 @@ object Timeline {
             val extra = if (e["type"] == "task_status") " → ${e["new"]}" else ""
             val ev = Event(i, Json.str(e["type"]), lane, t ?: 0.0, importance(e), t != null, "${e["type"]} $ref$extra".trim(),
                 Json.str(e["at"]).ifEmpty { "time unknown (legacy)" }, Json.int(e["state_revision"]))
-            if (t == null) { if (last == null) undated.add(ev) else ev.t = last!! }
+            if (t == null) { val prev = last; if (prev == null) undated.add(ev) else ev.t = prev }
             else { last = t; undated.forEach { it.t = t }; undated.clear() }
             events.add(ev)
         }

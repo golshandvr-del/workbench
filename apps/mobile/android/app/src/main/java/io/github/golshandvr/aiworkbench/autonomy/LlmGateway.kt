@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
 import io.github.golshandvr.aiworkbench.core.State
@@ -69,7 +71,7 @@ object ProviderUrlNormalizer {
         var changed = true
         while (changed) {
             changed = false
-            val lower = url.lowercase()
+            val lower = url.lowercase(Locale.US)
             for (suffix in endpointSuffixes) {
                 if (lower.endsWith(suffix)) {
                     url = url.substring(0, url.length - suffix.length).trimEnd('/')
@@ -188,7 +190,7 @@ class UrlConnectionHttpTransport : HttpTransport {
     private fun extractHeaders(conn: HttpURLConnection): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         for ((k, vals) in conn.headerFields.orEmpty()) {
-            if (k != null && !vals.isNullOrEmpty()) out[k.lowercase()] = vals.joinToString(", ")
+            if (k != null && !vals.isNullOrEmpty()) out[k.lowercase(Locale.US)] = vals.joinToString(", ")
         }
         return out
     }
@@ -655,12 +657,12 @@ class LlmGateway(
                     if (onStreamChunk != null && line.trim().startsWith("data:")) {
                         val data = line.trim().removePrefix("data:").trim()
                         if (data.isNotEmpty() && data != "[DONE]") {
-                            try {
+                            runCatching {
                                 val chunk = Json.parseObj(data)
                                 val delta = Json.obj(Json.obj(Json.list(chunk["choices"]).firstOrNull())["delta"])
                                 val text = Json.str(delta["content"])
                                 if (text.isNotEmpty()) onStreamChunk(text)
-                            } catch (_: Exception) {}
+                            }
                         }
                     }
                 }
@@ -815,7 +817,7 @@ class LlmGateway(
 
     private fun classifyHttpError(code: Int, rawBody: String): LlmException {
         val body = LogRedactor.redact(rawBody.take(400), secrets.allSecretValues())
-        val lower = body.lowercase()
+        val lower = body.lowercase(Locale.US)
         return when {
             code == 401 || code == 403 -> LlmException(LlmErrorKind.AUTH_FAILED, "Authentication failed (HTTP $code): $body", code, false)
             code == 402 -> LlmException(LlmErrorKind.INSUFFICIENT_CREDITS, "Insufficient credits (HTTP 402): $body", code, false)

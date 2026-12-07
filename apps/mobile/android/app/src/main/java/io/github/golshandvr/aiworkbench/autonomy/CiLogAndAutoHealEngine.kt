@@ -1,5 +1,7 @@
 package io.github.golshandvr.aiworkbench.autonomy
 
+import java.util.Locale
+
 import io.github.golshandvr.aiworkbench.core.GitHubApi
 import io.github.golshandvr.aiworkbench.core.Json
 import io.github.golshandvr.aiworkbench.core.Obj
@@ -230,7 +232,7 @@ object VisionEmulatorEvaluator {
     }
 
     fun parseVerdict(modelReply: String): String {
-        val upper = modelReply.uppercase()
+        val upper = modelReply.uppercase(Locale.US)
         return when {
             "VERDICT: REGRESSION" in upper || "REGRESSION" in upper.take(120) -> "REGRESSION"
             "VERDICT: PASS" in upper -> "PASS"
