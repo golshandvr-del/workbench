@@ -1,5 +1,11 @@
 # AI Workbench Mobile — Changelog
 
+## 5.6.0 — Autonomous Product Evolution Engine: Global Mission Control, Project Cloning & Filters, and 6-Gate Release Readiness Auditor
+
+- **Global Mission Control & Cross-Project Activity Hub (`WorkspaceAnalytics.kt`, `MainActivity.kt`)**: Upgraded the `History` tab into a unified cross-project analytics hub displaying portfolio token usage, estimated USD cost, Supervisor auto-heals, local commits, and a filterable (`All` / `Errors` / `Supervisor` / `Commits`) chronological activity feed that jumps directly into any project.
+- **Projects Hub Filtering & 1-Tap Project Cloning (`ProjectArchiveAndLogs.kt`, `MainActivity.kt`)**: Added segmented status filtering (`All` / `Attention` / `Active` / `Done`) to Projects Hub and added `ProjectArchiveManager.duplicateProject()` with a 1-tap **Clone / Duplicate Project** action in Project Details.
+- **6-Gate Pre-Push Release Readiness Auditor (`ReleaseReadinessAudit.kt`, `ProjectWorkspaceActivity.kt`)**: Added an on-device pre-push audit gate scoring projects 0–100 (`A+` to `F`) across task completion, syntax validation, hardcoded secret/credential leak detection (hard security blocker), CI workflow YAML validity, documentation presence, and GitHub binding.
+
 ## 5.5.0 — Autonomous Product Evolution: DAG Deadlock Recovery, 1-Tap CI Workflow Generator, Live Escalation Card & Model Telemetry
 
 - **DAG Dependency Deadlock Detection & Auto-Unblock (`TaskScheduler.kt`, `ProjectManagerEngine.kt`)**: Added `TaskScheduler.findBlockedByDependencies()` to detect tasks blocked by failed, cancelled, paused, missing, or cyclic prerequisites (including transitive chains). `runAutonomousCycle()` now marks blocked downstream tasks with exact blocker reasons and events instead of silently stalling in `QUEUED`, and 1-tap Retry unblocks the entire chain.

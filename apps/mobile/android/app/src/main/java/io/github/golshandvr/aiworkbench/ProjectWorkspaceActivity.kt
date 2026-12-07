@@ -30,6 +30,7 @@ import android.widget.Toast
 import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyMissionBridge
 import io.github.golshandvr.aiworkbench.autonomy.CiWorkflowGenerator
+import io.github.golshandvr.aiworkbench.autonomy.ReleaseReadinessAuditor
 import io.github.golshandvr.aiworkbench.autonomy.ProjectHealthAudit
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.ProblemClassifier
@@ -1402,6 +1403,34 @@ class ProjectWorkspaceActivity : Activity() {
         }
         box.addView(Ui5.buttonRow(this, tokenActions))
 
+        box.addView(Ui5.button(this, "Run Pre-Push Release Readiness Audit") {
+            globalLoader.start("Auditing syntax, secret leaks, CI workflow & readiness…")
+            executor.execute {
+                val res = runCatching {
+                    val pStore = AutonomyRuntimeHolder.projectStore(this, projectId)
+                    ReleaseReadinessAuditor.evaluate(
+                        state = pStore.load(),
+                        filesDir = pStore.filesDir,
+                        backend = AutonomyRuntimeHolder.localBackend(),
+                        githubBinding = bindStore.load(),
+                    )
+                }
+                main.post {
+                    if (isFinishing || isDestroyed) return@post
+                    globalLoader.stop()
+                    res.fold(
+                        onSuccess = { report ->
+                            val rBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                            val tone = if (report.readyToShip) "ok" else if (report.grade == "F") "err" else "warn"
+                            rBox.addView(Ui5.badge(this, "SCORE ${report.score}/100 · GRADE ${report.grade}", tone))
+                            rBox.addView(Ui5.markdownView(this, report.toMarkdown()))
+                            Ui5.sheetDialog(this, "Release Readiness — $projectId", rBox, "Close")
+                        },
+                        onFailure = { e -> Toast.makeText(this, e.message ?: "Audit failed", Toast.LENGTH_LONG).show() },
+                    )
+                }
+            }
+        })
         box.addView(Ui5.button(this, "Generate CI Workflow (.github/workflows/ci.yml)") {
             runBg("Detecting project stack & generating CI workflow…", "Generated .github/workflows/ci.yml") {
                 val pStore = AutonomyRuntimeHolder.projectStore(this, projectId)

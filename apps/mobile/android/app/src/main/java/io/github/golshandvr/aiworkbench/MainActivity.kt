@@ -26,6 +26,8 @@ import io.github.golshandvr.aiworkbench.autonomy.ApprovalStatus
 import io.github.golshandvr.aiworkbench.autonomy.AutonomyLevel
 import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
 import io.github.golshandvr.aiworkbench.autonomy.GitHubLifecycleClient
+import io.github.golshandvr.aiworkbench.autonomy.GlobalActivityFilter
+import io.github.golshandvr.aiworkbench.autonomy.WorkspaceAnalyticsEngine
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
 import io.github.golshandvr.aiworkbench.autonomy.ProjectBlueprints
 import io.github.golshandvr.aiworkbench.autonomy.ProjectDiagnosticLogBuilder
@@ -63,6 +65,8 @@ class MainActivity : Activity() {
     private var pendingExportProjectId: String? = null
     private var pendingExportLogProjectId: String? = null
     private var pendingExportLogFilter: DiagnosticLogFilter = DiagnosticLogFilter.ALL
+    private var projectsFilter: String = "all"
+    private var historyFilter: GlobalActivityFilter = GlobalActivityFilter.ALL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui5.apply(this)
@@ -72,6 +76,9 @@ class MainActivity : Activity() {
             pendingExportLogProjectId = savedInstanceState.getString(STATE_EXPORT_LOG_PROJECT_ID)
             val savedFilter = savedInstanceState.getString(STATE_EXPORT_LOG_FILTER)
             pendingExportLogFilter = DiagnosticLogFilter.entries.firstOrNull { it.name == savedFilter } ?: DiagnosticLogFilter.ALL
+            projectsFilter = savedInstanceState.getString(STATE_PROJECTS_FILTER) ?: "all"
+            val savedHist = savedInstanceState.getString(STATE_HISTORY_FILTER)
+            historyFilter = GlobalActivityFilter.entries.firstOrNull { it.name == savedHist } ?: GlobalActivityFilter.ALL
         }
         val labels = listOf(
             R.string.tab_home,
@@ -104,6 +111,8 @@ class MainActivity : Activity() {
         pendingExportProjectId?.let { outState.putString(STATE_EXPORT_PROJECT_ID, it) }
         pendingExportLogProjectId?.let { outState.putString(STATE_EXPORT_LOG_PROJECT_ID, it) }
         outState.putString(STATE_EXPORT_LOG_FILTER, pendingExportLogFilter.name)
+        outState.putString(STATE_PROJECTS_FILTER, projectsFilter)
+        outState.putString(STATE_HISTORY_FILTER, historyFilter.name)
     }
 
     override fun onResume() {
@@ -278,6 +287,12 @@ class MainActivity : Activity() {
                 Ui5.ActionSpec("+ New Project", "primary") { createAutonomousProjectDialog() },
                 Ui5.ActionSpec("Import .zip / Bundle", "secondary") { pickImportProject() },
             )))
+            val filterKeys = listOf("all", "attention", "active", "done")
+            val filterLabels = listOf("All", "Attention", "Active", "Done")
+            addView(Ui5.segmentedControl(this@MainActivity, filterLabels, filterKeys.indexOf(projectsFilter).coerceAtLeast(0)) { idx ->
+                projectsFilter = filterKeys[idx]
+                show("projects")
+            })
         }
 
         if (snapshots.isEmpty()) {
@@ -288,7 +303,25 @@ class MainActivity : Activity() {
             return
         }
 
-        for ((id, st, meta) in snapshots) {
+        val visibleSnapshots = snapshots.filter { (id, st, _) ->
+            val done = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
+            val total = st.tasks.size
+            val failed = st.tasks.count { it.status == WorkerTaskStatus.FAILED }
+            val paused = st.tasks.count { it.status == WorkerTaskStatus.PAUSED }
+            val running = AutonomyRuntimeHolder.isRunning(id)
+            when (projectsFilter) {
+                "attention" -> failed > 0 || paused > 0
+                "active" -> running || (total > 0 && done < total && failed == 0 && paused == 0)
+                "done" -> total > 0 && done == total
+                else -> true
+            }
+        }
+        if (visibleSnapshots.isEmpty()) {
+            card("No Matching Projects") {
+                addView(Ui5.body(this@MainActivity, "No projects match the '$projectsFilter' filter. Tap All to view every project."))
+            }
+        }
+        for ((id, st, meta) in visibleSnapshots) {
             val (fileCount, gh) = meta
             val done = st.tasks.count { it.status == WorkerTaskStatus.ACCEPTED }
             val total = st.tasks.size
@@ -375,6 +408,17 @@ class MainActivity : Activity() {
             addView(Ui5.caps(this@MainActivity, "Autonomy Mode"))
             addView(segHolder)
         }
+        box.addView(Ui5.button(this, "Clone / Duplicate Project") {
+            runCatching {
+                ProjectArchiveManager.duplicateProject(AutonomyRuntimeHolder.projectsRoot(this), projectId, "$projectId-copy")
+            }.fold(
+                onSuccess = { newId ->
+                    Toast.makeText(this, "Cloned as '$newId'", Toast.LENGTH_SHORT).show()
+                    show("projects")
+                },
+                onFailure = { e -> Toast.makeText(this, e.message ?: "Clone failed", Toast.LENGTH_LONG).show() },
+            )
+        })
         Ui5.sheetDialog(this, "Edit Project — $projectId", box, "Save Changes", {
             runCatching {
                 val targetId = ProjectArchiveManager.renameProject(AutonomyRuntimeHolder.projectsRoot(this), projectId, nameIn.text.toString())
@@ -580,16 +624,31 @@ class MainActivity : Activity() {
     }
 
     private fun historyPage() {
-        val last = lastProject()
-        if (last != null) {
-            val st = AutonomyRuntimeHolder.projectStore(this, last).load()
-            card("Recent Activity — $last") {
-                if (st.events.isEmpty()) {
-                    addView(Ui5.body(this@MainActivity, "No autonomous events yet."))
-                } else {
-                    for (ev in st.events.reversed().take(8)) {
-                        addView(Ui5.body(this@MainActivity, "[${ev.type}] ${ev.message}", role = "mono"))
-                    }
+        val allStates = allProjectIds().map { AutonomyRuntimeHolder.projectStore(this, it).load() }
+        val portfolio = WorkspaceAnalyticsEngine.summarize(allStates)
+        card("Global Mission Control & Activity") {
+            val tokStr = if (portfolio.totalTokens >= 1_000_000) "%.1fM".format(portfolio.totalTokens / 1_000_000.0)
+            else if (portfolio.totalTokens >= 1_000) "%.1fk".format(portfolio.totalTokens / 1_000.0)
+            else "${portfolio.totalTokens}"
+            addView(Ui5.statRow(this@MainActivity, listOf(
+                tokStr to "ALL TOKENS",
+                "\$${"%.3f".format(portfolio.totalCostUsd)}" to "EST. USD",
+                "${portfolio.supervisorInterventions}/${portfolio.totalCommits}" to "HEALS/COMMITS",
+            )))
+            val filters = GlobalActivityFilter.entries
+            addView(Ui5.segmentedControl(this@MainActivity, filters.map { it.label }, filters.indexOf(historyFilter).coerceAtLeast(0)) { idx ->
+                historyFilter = filters[idx]
+                show("history")
+            })
+            val items = portfolio.filteredFeed(historyFilter).take(15)
+            if (items.isEmpty()) {
+                addView(Ui5.body(this@MainActivity, "No activity matching '${historyFilter.label}' yet."))
+            } else {
+                for (item in items) {
+                    val ts = item.timestamp.take(19).replace('T', ' ')
+                    addView(Ui5.button(this@MainActivity, "${item.projectId} · $ts\n${item.summary}") {
+                        openWorkspace(item.projectId)
+                    })
                 }
             }
         }
@@ -772,7 +831,9 @@ class MainActivity : Activity() {
         private const val REQ_EXPORT_PROJECT_LOG = 5103
         private const val STATE_EXPORT_PROJECT_ID = "pending_export_project_id"
         private const val STATE_EXPORT_LOG_PROJECT_ID = "pending_export_log_project_id"
-        private const val STATE_EXPORT_LOG_FILTER = "pending_export_log_filter" 
+        private const val STATE_EXPORT_LOG_FILTER = "pending_export_log_filter"
+        private const val STATE_PROJECTS_FILTER = "projects_filter"
+        private const val STATE_HISTORY_FILTER = "history_filter"
         private fun formatBytes(bytes: Long): String = when {
             bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
             bytes >= 1_024 -> "%.0f KB".format(bytes / 1_024.0)

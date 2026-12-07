@@ -16,7 +16,10 @@ import io.github.golshandvr.aiworkbench.autonomy.ModelTelemetryAggregator
 import io.github.golshandvr.aiworkbench.autonomy.ProjectStack
 import io.github.golshandvr.aiworkbench.autonomy.QuotaParser
 import io.github.golshandvr.aiworkbench.autonomy.TaskScheduler
+import io.github.golshandvr.aiworkbench.autonomy.GlobalActivityFilter
+import io.github.golshandvr.aiworkbench.autonomy.ReleaseReadinessAuditor
 import io.github.golshandvr.aiworkbench.autonomy.UsageRecord
+import io.github.golshandvr.aiworkbench.autonomy.WorkspaceAnalyticsEngine
 import io.github.golshandvr.aiworkbench.autonomy.DiagnosticLogFilter
 import io.github.golshandvr.aiworkbench.autonomy.ExecutionEvent
 import io.github.golshandvr.aiworkbench.autonomy.ProjectArchiveManager
@@ -458,5 +461,52 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         assertEquals(500L, agg.first().avgLatencyMs)
         assertEquals(450L, agg.first().totalTokens)
         assertEquals(0, agg[1].successRatePct)
+    }
+
+    @Test
+    fun evolution560WorkspaceAnalyticsDuplicateProjectAndReleaseReadiness() {
+        // EVO-01: Cross-project analytics aggregation
+        val stA = ProjectAutonomousState(
+            projectId = "alpha",
+            tasks = listOf(AutonomousTask(id = "T1", title = "A", description = "d", ownerAgentId = "dev", status = WorkerTaskStatus.ACCEPTED)),
+            events = listOf(ExecutionEvent("e1", "2026-12-06T10:00:00Z", "alpha", "T1", "sup", "", "supervisor", "Healed T1")),
+            usage = listOf(UsageRecord("u1", "2026-12-06T10:00:00Z", "alpha", "T1", "dev", "a1", "p1", "m1", 300, 200, 0.005, 500L, true)),
+        )
+        val stB = ProjectAutonomousState(
+            projectId = "beta",
+            tasks = listOf(AutonomousTask(id = "T1", title = "B", description = "d", ownerAgentId = "dev", status = WorkerTaskStatus.FAILED)),
+            events = listOf(ExecutionEvent("e2", "2026-12-06T11:00:00Z", "beta", "T1", "dev", "", "error", "Failed")),
+        )
+        val port = WorkspaceAnalyticsEngine.summarize(listOf(stA, stB))
+        assertEquals(2, port.projectCount)
+        assertEquals(1, port.acceptedTasks)
+        assertEquals(1, port.failedTasks)
+        assertEquals(500L, port.totalTokens)
+        assertEquals(1, port.supervisorInterventions)
+        assertEquals(1, port.filteredFeed(GlobalActivityFilter.SUPERVISOR).size)
+        assertEquals(1, port.filteredFeed(GlobalActivityFilter.ERRORS).size)
+
+        // EVO-02: ProjectArchiveManager.duplicateProject clones files cleanly
+        val rootDir = tmp.newFolder("dup_root")
+        val srcDir = File(rootDir, "alpha").apply { mkdirs() }
+        val backend = AndroidLocalExecutionBackend()
+        backend.writeFile(File(srcDir, "files"), "README.md", "# Alpha")
+        backend.writeFile(File(srcDir, "files"), "src/Main.kt", "fun main() {}")
+        val clonedId = ProjectArchiveManager.duplicateProject(rootDir, "alpha", "alpha-v2")
+        assertEquals("alpha-v2", clonedId)
+        assertEquals("# Alpha", backend.readFile(File(rootDir, "alpha-v2/files"), "README.md"))
+
+        // EVO-03: ReleaseReadinessAuditor passes clean project & blocks hardcoded secrets
+        val wf = CiWorkflowGenerator.generate(listOf("src/Main.kt"), "alpha")
+        backend.writeFile(File(srcDir, "files"), wf.relativePath, wf.yamlContent)
+        val cleanReport = ReleaseReadinessAuditor.evaluate(stA, File(srcDir, "files"), backend)
+        assertTrue(cleanReport.readyToShip)
+        assertTrue(cleanReport.score >= 90)
+
+        val fakeTok = "ghp_" + "1234567890abcdef1234567890"
+        backend.writeFile(File(srcDir, "files"), "src/Leak.kt", "val tok = $fakeTok")
+        val leakReport = ReleaseReadinessAuditor.evaluate(stA, File(srcDir, "files"), backend)
+        assertFalse(leakReport.readyToShip)
+        assertEquals("F", leakReport.grade)
     }
 }

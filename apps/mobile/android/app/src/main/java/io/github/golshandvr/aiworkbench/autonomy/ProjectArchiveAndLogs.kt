@@ -360,6 +360,40 @@ object ProjectArchiveManager {
         return newId
     }
 
+    /** Clones an existing project's workspace files, spec, and instructions into a new project ID. */
+    fun duplicateProject(projectsRoot: File, sourceId: String, newRawName: String): String {
+        val srcDir = File(projectsRoot, sourceId)
+        if (!srcDir.isDirectory) throw IllegalArgumentException("Source project '$sourceId' not found.")
+        val targetId = uniqueProjectId(projectsRoot, newRawName.ifBlank { "$sourceId-copy" })
+        val dstDir = File(projectsRoot, targetId).apply { mkdirs() }
+        val srcFiles = File(srcDir, "files")
+        val dstFiles = File(dstDir, "files").apply { mkdirs() }
+        if (srcFiles.isDirectory) {
+            srcFiles.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.relativeTo(srcFiles).path.replace('\\', '/')
+                if (!rel.startsWith(".aiwb_staging/") && !rel.contains("..")) {
+                    val out = File(dstFiles, rel)
+                    out.parentFile?.mkdirs()
+                    out.writeBytes(f.readBytes())
+                }
+            }
+        }
+        val srcState = AutonomousProjectStore(srcDir, sourceId).load()
+        AutonomousProjectStore(dstDir, targetId).update {
+            srcState.copy(
+                projectId = targetId,
+                events = emptyList(),
+                approvals = emptyList(),
+                usage = emptyList(),
+                commits = emptyList(),
+                consecutiveFailures = 0,
+                stateRevision = 0,
+                updatedAt = State.nowUtc(),
+            )
+        }
+        return targetId
+    }
+
     /** Safely deletes a project directory inside [projectsRoot]. */
     fun deleteProject(projectsRoot: File, projectId: String): Boolean {
         val dir = File(projectsRoot, projectId)
