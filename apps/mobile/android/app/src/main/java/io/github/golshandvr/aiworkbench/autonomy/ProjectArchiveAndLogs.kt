@@ -269,10 +269,8 @@ object ProjectArchiveManager {
         inputStream: InputStream,
         preferredName: String = "",
     ): ProjectArchiveSummary {
-        val rawBytes = inputStream.readBytes()
-        if (rawBytes.size.toLong() > MAX_IMPORT_BYTES) {
-            throw IllegalArgumentException("Import file exceeds 25 MB safety limit.")
-        }
+        val rawBytes = readBounded(inputStream, MAX_IMPORT_BYTES)
+            ?: throw IllegalArgumentException("Import file exceeds 25 MB safety limit.")
         if (rawBytes.isEmpty()) throw IllegalArgumentException("Import file is empty.")
 
         // Detect ZIP magic header (PK\x03\x04) vs JSON legacy bundle
@@ -301,11 +299,10 @@ object ProjectArchiveManager {
                 if (cleanName.isEmpty() || cleanName.contains("..") || cleanName.startsWith("/")) {
                     throw SecurityException("Rejected unsafe archive path: ${entry.name}")
                 }
-                val data = zis.readBytes()
+                val remaining = MAX_IMPORT_BYTES - extractedTotal
+                val data = readBounded(zis, remaining)
+                    ?: throw IllegalArgumentException("Archive uncompressed content exceeds 25 MB safety limit.")
                 extractedTotal += data.size
-                if (extractedTotal > MAX_IMPORT_BYTES) {
-                    throw IllegalArgumentException("Archive uncompressed content exceeds 25 MB safety limit.")
-                }
                 entries[cleanName] = data
                 zis.closeEntry()
             }
@@ -381,5 +378,19 @@ object ProjectArchiveManager {
             if (!File(projectsRoot, candidate).exists()) return candidate
         }
         return "$base-${System.currentTimeMillis() % 10000}"
+    }
+
+    private fun readBounded(stream: InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 }

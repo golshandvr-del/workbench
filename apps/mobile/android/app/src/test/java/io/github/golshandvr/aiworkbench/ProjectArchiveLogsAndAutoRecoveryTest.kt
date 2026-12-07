@@ -361,4 +361,22 @@ class ProjectArchiveLogsAndAutoRecoveryTest {
         assertFalse(imgBody.contains("\"response_format\""))
         assertTrue(imgBody.contains("data:image/jpeg;base64,YWJj"))
     }
+
+    @Test
+    fun backendApplyPatchRejectsEmptyFindAndCheckoutRemovesOrphanFiles() {
+        val dir = tmp.newFolder("audit_532")
+        val backend = AndroidLocalExecutionBackend()
+        val git = LocalGitManager(dir, backend)
+        backend.writeFile(git.mainFilesDir, "a.txt", "hello")
+        assertFalse(backend.applyPatch(git.mainFilesDir, "a.txt", "", "PREFIX"))
+        assertEquals("hello", backend.readFile(git.mainFilesDir, "a.txt"))
+
+        val c1 = git.recordLocalCommit("aiwb/main", "initial")
+        backend.writeFile(git.mainFilesDir, "orphan.txt", "should-be-removed")
+        assertTrue(File(git.mainFilesDir, "orphan.txt").isFile)
+
+        git.checkoutCommit(c1.sha)
+        assertFalse(File(git.mainFilesDir, "orphan.txt").exists())
+        assertEquals("hello", backend.readFile(git.mainFilesDir, "a.txt"))
+    }
 }

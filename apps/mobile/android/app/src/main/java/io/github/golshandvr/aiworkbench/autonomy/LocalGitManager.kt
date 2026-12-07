@@ -216,12 +216,18 @@ class LocalGitManager(
         )
     }
 
-    /** Restores the workspace to a previously recorded local commit SHA. */
+    /** Restores the workspace to a previously recorded local commit SHA, removing newer orphan files. */
     fun checkoutCommit(sha: String): List<String> {
+        if (!sha.matches(Regex("[0-9a-fA-F]{6,64}"))) throw ModelError("Invalid commit SHA: '$sha'")
         val commitDir = File(vcsDir, "commits/$sha")
         if (!commitDir.isDirectory) throw ModelError("Local commit '$sha' not found")
+        val commitFiles = backend.listFiles(commitDir)
+        val commitSet = commitFiles.toSet()
+        for (cur in backend.listFiles(mainFilesDir)) {
+            if (cur !in commitSet) backend.deleteFile(mainFilesDir, cur)
+        }
         val restored = ArrayList<String>()
-        for (rel in backend.listFiles(commitDir)) {
+        for (rel in commitFiles) {
             backend.writeFile(mainFilesDir, rel, File(commitDir, rel).readText(Charsets.UTF_8))
             restored.add(rel)
         }

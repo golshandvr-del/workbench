@@ -1,5 +1,13 @@
 # AI Workbench Mobile — Changelog
 
+## 5.3.2 — Deep Runtime & Security Audit: Race-Free Foreground Service, Watchdog Reset, Pipe Deadlock & Zip-Bomb Protection
+
+- **Race-Free Foreground Service (`AutonomyForegroundService.kt`, `AutonomyRuntimeHolder.kt`)**: Added atomic `tryBeginRun(projectId)` so rapid double-taps cannot enqueue duplicate runs of the same project, and guarded `ACTION_STOP` so stopping one project never terminates the foreground service while another project is still active.
+- **Worker Watchdog False-Positive Fix (`WorkerRuntime.kt`)**: Cleared read-only tool counters alongside `readOnlyCache` whenever a worker mutates files (`write_file`, `apply_patch`, `delete_file`), preventing legitimate post-edit re-reads from tripping the Watchdog loop abort.
+- **ExecutionBackend Hardening (`ExecutionBackend.kt`)**: Fixed OS stdout/stderr pipe deadlock in `runLocalProcess` by draining both streams concurrently with bounded buffers; closed XML validation streams and hardened `DocumentBuilderFactory` against XXE; rejected empty `findText` in `applyPatch`; bounded `readFile` stream reads to `maxBytes`.
+- **Zip-Bomb / OOM Protection (`ProjectArchiveAndLogs.kt`)**: Replaced unbounded `readBytes()` in `importProject` with bounded chunked readers enforcing the 25 MB limit during streaming and ZIP decompression.
+- **Clean Snapshot Rollback & HTTP Hygiene (`LocalGitManager.kt`, `LlmGateway.kt`, `GitHubApi.kt`, `README.md`)**: `checkoutCommit` now validates SHA format and deletes newer orphan files not present in the target snapshot; `UrlConnectionHttpTransport` no longer falls back to `conn.inputStream` on HTTP 4xx/5xx empty error bodies; `GitHubApi.http` always disconnects in `finally`; synced root `README.md` mobile version.
+
 ## 5.3.1 — Full-Repository Stability Audit: Merge State Safety, OOM-Safe Image Attachments, Multimodal JSON Guard & Activity State Persistence
 
 - **Autonomous Merge Failure Persistence (`ProjectManagerEngine.kt`)**: Fixed a state bug where a failed Git workspace merge after Supervisor healing left the task permanently stuck in `RUNNING`; it now cleanly persists `FAILED` with `FailureCategory.CONFLICT` and increments `consecutiveFailures`. Raised autonomous cycle `guardRounds` cap from `25` to `40` for large multi-phase projects.

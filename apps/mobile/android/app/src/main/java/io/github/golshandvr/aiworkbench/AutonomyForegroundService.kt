@@ -39,7 +39,7 @@ class AutonomyForegroundService : Service() {
 
         if (action == ACTION_STOP) {
             if (projectId.isNotEmpty()) AutonomyRuntimeHolder.cancelProject(projectId)
-            stopSelf()
+            if (!AutonomyRuntimeHolder.hasAnyRunning()) stopSelf()
             return START_NOT_STICKY
         }
 
@@ -47,7 +47,8 @@ class AutonomyForegroundService : Service() {
             if (!AutonomyRuntimeHolder.hasAnyRunning()) stopSelf()
             return START_NOT_STICKY
         }
-        if (AutonomyRuntimeHolder.isRunning(projectId)) {
+        val cancelFlag = AutonomyRuntimeHolder.tryBeginRun(projectId)
+        if (cancelFlag == null) {
             return START_NOT_STICKY
         }
 
@@ -62,7 +63,6 @@ class AutonomyForegroundService : Service() {
             .mapNotNull { PermissionAction.parse(it) }.toSet()
 
         executor.execute {
-            val cancelFlag = AutonomyRuntimeHolder.beginRun(projectId)
             try {
                 val engine = AutonomyRuntimeHolder.engineFor(this, projectId)
                 val summary = engine.runAutonomousCycle(approvedActions = approved, cancelFlag = cancelFlag) { ev ->

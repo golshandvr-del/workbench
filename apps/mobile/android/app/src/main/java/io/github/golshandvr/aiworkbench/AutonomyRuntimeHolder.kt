@@ -156,6 +156,14 @@ object AutonomyRuntimeHolder {
         lastProblems.remove(projectId)
     }
 
+    fun tryBeginRun(projectId: String): AtomicBoolean? {
+        val flag = AtomicBoolean(false)
+        if (cancelFlags.putIfAbsent(projectId, flag) != null) return null
+        lastProblems.remove(projectId)
+        liveStatuses[projectId] = "Starting autonomous workers…"
+        return flag
+    }
+
     fun beginRun(projectId: String): AtomicBoolean {
         val flag = AtomicBoolean(false)
         cancelFlags[projectId] = flag

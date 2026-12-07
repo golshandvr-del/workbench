@@ -161,7 +161,7 @@ class UrlConnectionHttpTransport : HttpTransport {
                 conn.outputStream.use { it.write(req.body.toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             if (req.stream && code in 200..299 && stream != null) {
                 val lines = ArrayList<String>()
                 BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->

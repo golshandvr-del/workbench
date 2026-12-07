@@ -350,6 +350,7 @@ class WorkerRuntime(
                         readOnlyCache[callSig] = toolOutput
                     } else if (call.name in setOf("write_file", "apply_patch", "delete_file")) {
                         readOnlyCache.clear()
+                        toolCallCounts.keys.removeAll { sig -> readOnlyTools.any { sig.startsWith("$it:") } }
                     }
                     emit("tool_completed", "Completed ${call.name}")
                     messages.add(LlmMessage("tool", toolOutput, toolCallId = call.id, toolName = call.name))

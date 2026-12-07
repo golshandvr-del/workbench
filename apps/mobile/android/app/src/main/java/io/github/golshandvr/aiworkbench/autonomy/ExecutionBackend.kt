@@ -122,11 +122,26 @@ class AndroidLocalExecutionBackend(
     override fun readFile(workspaceRoot: File, relativePath: String, maxBytes: Int): String {
         val file = resolveSafe(workspaceRoot, relativePath)
         if (!file.isFile) throw ModelError("File not found: $relativePath")
-        val bytes = file.readBytes()
-        if (bytes.size > maxBytes) {
-            return String(bytes, 0, maxBytes, Charsets.UTF_8) + "\n... [truncated at $maxBytes bytes]"
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        var truncated = false
+        file.inputStream().use { inp ->
+            while (true) {
+                val n = inp.read(buf, 0, minOf(buf.size, maxBytes - total + 1))
+                if (n <= 0) break
+                if (total + n > maxBytes) {
+                    val keep = maxBytes - total
+                    if (keep > 0) out.write(buf, 0, keep)
+                    truncated = true
+                    break
+                }
+                out.write(buf, 0, n)
+                total += n
+            }
         }
-        return String(bytes, Charsets.UTF_8)
+        val text = out.toByteArray().toString(Charsets.UTF_8)
+        return if (truncated) "$text\n... [truncated at $maxBytes bytes]" else text
     }
 
     override fun writeFile(workspaceRoot: File, relativePath: String, content: String): String {
@@ -188,6 +203,7 @@ class AndroidLocalExecutionBackend(
     }
 
     override fun applyPatch(workspaceRoot: File, relativePath: String, findText: String, replaceText: String): Boolean {
+        if (findText.isEmpty()) return false
         val current = readFile(workspaceRoot, relativePath)
         if (!current.contains(findText)) return false
         val updated = current.replaceFirst(findText, replaceText)
@@ -298,7 +314,7 @@ class AndroidLocalExecutionBackend(
                     try { JSONArray(text) } catch (e: Exception) { errors.add("$rel: invalid JSON (${e.message})") }
                 }
                 "xml" -> try {
-                    DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file.inputStream())
+                    parseXmlSafely(file)
                 } catch (e: Exception) { errors.add("$rel: invalid XML (${e.message})") }
                 "kt", "java", "js", "ts", "css", "c", "cpp", "go", "rs" -> {
                     val balanceErr = checkDelimiterBalance(text)
@@ -342,7 +358,7 @@ class AndroidLocalExecutionBackend(
         for (rel in targets) {
             try {
                 val f = resolveSafe(root, rel)
-                DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(f.inputStream())
+                parseXmlSafely(f)
             } catch (e: Exception) {
                 errors.add("$rel: ${e.message}")
             }
@@ -391,25 +407,42 @@ class AndroidLocalExecutionBackend(
             val pb = ProcessBuilder(parts).directory(root).redirectErrorStream(false)
             val proc = pb.start()
             activeProcess.set(proc)
+            val outBuf = StringBuilder()
+            val errBuf = StringBuilder()
+            fun drainBounded(stream: java.io.InputStream, sb: StringBuilder, limit: Int): Thread = Thread {
+                runCatching {
+                    stream.bufferedReader(Charsets.UTF_8).use { r ->
+                        val cbuf = CharArray(2048)
+                        while (true) {
+                            val n = r.read(cbuf)
+                            if (n <= 0) break
+                            val rem = limit - sb.length
+                            if (rem > 0) sb.append(cbuf, 0, minOf(n, rem))
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val outThread = drainBounded(proc.inputStream, outBuf, 32_000)
+            val errThread = drainBounded(proc.errorStream, errBuf, 16_000)
             val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
             fun isRunning(p: Process): Boolean = try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
             while (isRunning(proc)) {
                 if (cancelFlag.get()) {
                     proc.destroy()
                     activeProcess.compareAndSet(proc, null)
-                    return CommandResult(cmd, 130, "", "Execution cancelled by user", cancelled = true, durationMs = System.currentTimeMillis() - t0)
+                    return CommandResult(cmd, 130, outBuf.toString(), "Execution cancelled by user", cancelled = true, durationMs = System.currentTimeMillis() - t0)
                 }
                 if (System.currentTimeMillis() > deadline) {
                     proc.destroy()
                     activeProcess.compareAndSet(proc, null)
-                    return CommandResult(cmd, 124, "", "Timed out after ${timeoutSeconds}s", timedOut = true, durationMs = System.currentTimeMillis() - t0)
+                    return CommandResult(cmd, 124, outBuf.toString(), "Timed out after ${timeoutSeconds}s", timedOut = true, durationMs = System.currentTimeMillis() - t0)
                 }
                 Thread.sleep(50)
             }
             activeProcess.compareAndSet(proc, null)
-            val stdout = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(32_000) }
-            val stderr = proc.errorStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(16_000) }
-            CommandResult(cmd, proc.exitValue(), stdout, stderr, supported = true, durationMs = System.currentTimeMillis() - t0)
+            outThread.join(1000)
+            errThread.join(1000)
+            CommandResult(cmd, proc.exitValue(), outBuf.toString(), errBuf.toString(), supported = true, durationMs = System.currentTimeMillis() - t0)
         } catch (e: Exception) {
             CommandResult(
                 command = cmd,
@@ -500,6 +533,16 @@ class AndroidLocalExecutionBackend(
             i++
         }
         return if (stack.isNotEmpty()) "unclosed '${stack.last()}'" else null
+    }
+
+    private fun parseXmlSafely(file: File) {
+        val dbf = DocumentBuilderFactory.newInstance().apply {
+            isExpandEntityReferences = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        }
+        file.inputStream().use { inp -> dbf.newDocumentBuilder().parse(inp) }
     }
 
     private fun sha256(bytes: ByteArray): String =
